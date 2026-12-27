@@ -14,11 +14,10 @@ const config = {
   appId: 'com.uma.assistant',
   appName: 'Uma AI',
   webDir: 'dist',
-  bundledWebRuntime: false,
   server: {
     androidScheme: 'https',
-    // Point the APK to your deployed HTTPS Uma backend so GEMINI_API_KEY stays server-side.
-    // Uncomment and replace if loading live UI remotely instead of bundled dist/:
+    // IMPORTANT for APK AI replies: Deploy/Publish Uma first, then uncomment url below
+    // so the APK loads your live backend directly (keeps ALL API keys safe on the server):
     // url: 'https://ais-pre-wfnmiygujiqryo7han5fb7-400948527075.asia-southeast1.run.app',
   },
   android: {

@@ -78,7 +78,13 @@ class UmaWallpaperService : WallpaperService() {
                     canvas.drawCircle(px, py, 3f + (i % 3) * 1.5f, paint)
                 }
             } finally {
-                canvas?.let { holder.unlockCanvasAndPost(it) }
+                canvas?.let {
+                    try {
+                        holder.unlockCanvasAndPost(it)
+                    } catch (_: Exception) {
+                        // Surface may have been destroyed while drawing.
+                    }
+                }
             }
         }
     }

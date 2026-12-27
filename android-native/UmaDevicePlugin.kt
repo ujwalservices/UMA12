@@ -55,15 +55,19 @@ class UmaDevicePlugin : Plugin() {
 
     @PluginMethod
     fun openWallpaperPicker(call: PluginCall) {
-        val intent = Intent(WallpaperManager.ACTION_CHANGE_LIVE_WALLPAPER).apply {
-            putExtra(
-                WallpaperManager.EXTRA_LIVE_WALLPAPER_COMPONENT,
-                ComponentName(context, UmaWallpaperService::class.java)
-            )
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        try {
+            val intent = Intent(WallpaperManager.ACTION_CHANGE_LIVE_WALLPAPER).apply {
+                putExtra(
+                    WallpaperManager.EXTRA_LIVE_WALLPAPER_COMPONENT,
+                    ComponentName(context, UmaWallpaperService::class.java)
+                )
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+            call.resolve(JSObject().put("opened", true))
+        } catch (e: Exception) {
+            call.reject("Live wallpaper picker unavailable on this device: ${e.message}")
         }
-        context.startActivity(intent)
-        call.resolve(JSObject().put("opened", true))
     }
 
     @PluginMethod
@@ -145,7 +149,7 @@ class UmaDevicePlugin : Plugin() {
     @PluginMethod
     fun toggleFlashlight(call: PluginCall) {
         val enable = call.getBoolean("enabled", false) ?: false
-        return try {
+        try {
             val cm = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
             val cameraId = cm.cameraIdList.firstOrNull()
             if (cameraId == null) {

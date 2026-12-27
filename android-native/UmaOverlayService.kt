@@ -8,6 +8,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
@@ -34,7 +35,16 @@ class UmaOverlayService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        startForeground(NOTIFICATION_ID, buildNotification())
+        val notification = buildNotification()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            startForeground(
+                NOTIFICATION_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            )
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
+        }
         attachFloatingBubble()
     }
 
@@ -154,7 +164,13 @@ class UmaOverlayService : Service() {
 
     override fun onDestroy() {
         floatAnimator?.cancel()
-        floatingView?.let { windowManager?.removeView(it) }
+        floatingView?.let {
+            try {
+                windowManager?.removeView(it)
+            } catch (_: Exception) {
+                // View may already be detached by the system window manager.
+            }
+        }
         floatingView = null
         super.onDestroy()
     }
