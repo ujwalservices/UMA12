@@ -1,0 +1,14 @@
+{
+  "appId": "com.uma.assistant",
+  "appName": "Uma AI",
+  "webDir": "dist",
+  "server": {
+    "androidScheme": "https"
+  },
+  "android": {
+    "allowMixedContent": false,
+    "backgroundColor": "#0f0c18",
+    "captureInput": true,
+    "webContentsDebuggingEnabled": false
+  }
+}

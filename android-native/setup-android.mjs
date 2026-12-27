@@ -192,7 +192,7 @@ function patchMainActivity() {
     return;
   }
 
-  log(`Warning: MainActivity not found in android/app/src/main/${PKG_REL}. Check appId in capacitor.config.ts.`);
+  log(`Warning: MainActivity not found in android/app/src/main/${PKG_REL}. Check appId in capacitor.config.json.`);
 }
 
 function patchAndroidManifest() {

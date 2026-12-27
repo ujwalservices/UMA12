@@ -6,7 +6,7 @@ This folder contains the native Kotlin device-control kit that turns **Uma** int
 - **Direct calls, WhatsApp intents, app launching, and flashlight** (`UmaDevicePlugin.kt`)
 - **Automated setup script** (`setup-android.mjs`) that copies Kotlin files, creates `res/xml/uma_wallpaper.xml`, registers `UmaDevicePlugin` in `MainActivity`, merges permissions/queries/services into `AndroidManifest.xml`, and matches Kotlin `jvmTarget` (`21` or `17`) to your Capacitor Gradle config.
 
-> **Security Note:** Never put secret API keys (`GEMINI_API_KEY`, `ANTHROPIC_API_KEYS`, `MICROSOFT_CLIENT_SECRET`, etc.) inside the Android APK. Host your backend (`/server.ts`) on Cloud Run / Railway / Render, then uncomment `server.url` in `capacitor.config.ts` so the APK talks securely to your live HTTPS server.
+> **Security Note:** Never put secret API keys (`GEMINI_API_KEY`, `ANTHROPIC_API_KEYS`, `MICROSOFT_CLIENT_SECRET`, etc.) inside the Android APK. Host your backend (`/server.ts`) on Cloud Run / Railway / Render, then add `"url"` inside `"server"` in `capacitor.config.json` so the APK talks securely to your live HTTPS server.
 
 ---
 
@@ -46,13 +46,13 @@ npm run android:open
 ```
 
 ## Optional: Connecting the APK to Your Live AI Backend
-Open `capacitor.config.ts` and uncomment `server.url` pointing to your deployed HTTPS backend URL:
+Open `capacitor.config.json` and add `"url"` inside `"server"` pointing to your deployed HTTPS backend URL:
 
-```ts
-server: {
-  androidScheme: 'https',
-  url: 'https://your-deployed-uma-backend.run.app',
-},
+```json
+"server": {
+  "androidScheme": "https",
+  "url": "https://your-deployed-uma-backend.run.app"
+}
 ```
 
 Then push to GitHub (Option 1) or double-click `BUILD-APK.bat` (Option 2) again to rebuild.

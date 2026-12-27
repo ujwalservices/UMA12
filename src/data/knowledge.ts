@@ -307,16 +307,11 @@ bubblewrap build
 
 # Output: app-release-signed.apk (install directly on Android!)`;
 
-export const CAPACITOR_COMMANDS = `# 1. Install Capacitor packages locally (capacitor.config.ts is already ready!)
-npm install @capacitor/core @capacitor/cli @capacitor/android
+export const CAPACITOR_COMMANDS = `# 1. Install aligned Capacitor v7 packages (capacitor.config.json is already ready!)
+npm install @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7
 
-# 2. Build Uma web bundle and generate Android Studio project
-npm run build
-npx cap add android
+# 2. Build web bundle, generate Android project, install Kotlin plugin & sync
+npm run android:init
 
-# 3. Copy android-native/*.kt -> android/app/src/main/java/com/uma/assistant/
-#    Register UmaDevicePlugin in MainActivity.kt & merge AndroidManifest.permissions.xml
-npx cap sync android
-
-# 4. Open in Android Studio & compile APK (Build -> Build APK(s))
-npx cap open android`;
+# 3. Open in Android Studio & compile APK (Build -> Build APK(s))
+npm run android:open`;

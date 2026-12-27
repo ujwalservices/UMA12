@@ -5,7 +5,7 @@ import umaPluginKt from '../../android-native/UmaDevicePlugin.kt?raw';
 import umaOverlayKt from '../../android-native/UmaOverlayService.kt?raw';
 import umaWallpaperKt from '../../android-native/UmaWallpaperService.kt?raw';
 import umaManifestXml from '../../android-native/AndroidManifest.permissions.xml?raw';
-import capacitorConfigTs from '../../capacitor.config.ts?raw';
+import capacitorConfigJson from '../../capacitor.config.json?raw';
 
 interface InstallApkModalProps {
   open: boolean;
@@ -20,7 +20,7 @@ type NativeKitTab = 'commands' | 'config' | 'plugin' | 'overlay' | 'wallpaper' |
 
 const NATIVE_KIT_TABS: Array<{ id: NativeKitTab; label: string; filename: string; content: string }> = [
   { id: 'commands', label: 'Setup', filename: 'setup-capacitor.sh', content: CAPACITOR_COMMANDS },
-  { id: 'config', label: 'Config', filename: 'capacitor.config.ts', content: capacitorConfigTs },
+  { id: 'config', label: 'Config', filename: 'capacitor.config.json', content: capacitorConfigJson },
   { id: 'plugin', label: 'Plugin.kt', filename: 'UmaDevicePlugin.kt', content: umaPluginKt },
   { id: 'overlay', label: 'Overlay.kt', filename: 'UmaOverlayService.kt', content: umaOverlayKt },
   { id: 'wallpaper', label: 'Wallpaper.kt', filename: 'UmaWallpaperService.kt', content: umaWallpaperKt },
