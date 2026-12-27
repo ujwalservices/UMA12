@@ -5,15 +5,18 @@ import {
   Download,
   Globe,
   Layers,
+  LayoutGrid,
   Mic,
   Timer,
   WifiOff,
 } from 'lucide-react';
 import type {
   ActiveTimer,
+  AiProviderId,
   AvatarMode,
   ChatMessage,
   OutfitId,
+  ProviderStatusItem,
   QuickActionLink,
   SavedResearchReport,
   UmaContact,
@@ -55,6 +58,7 @@ import { ResearchView } from './components/ResearchView';
 import { SkillsView } from './components/SkillsView';
 import { ArchitectureView } from './components/ArchitectureView';
 import { TaxReportsView } from './components/TaxReportsView';
+import { AppsBrowserHub, type AppsSubTab } from './components/AppsBrowserHub';
 import { InstallApkModal } from './components/InstallApkModal';
 
 const STORAGE_KEYS = {
@@ -67,6 +71,7 @@ const STORAGE_KEYS = {
   profile: 'uma_profile_v1',
   outfit: 'uma_outfit_v1',
   contacts: 'uma_contacts_v1',
+  provider: 'uma_preferred_provider_v1',
 };
 
 const DEFAULT_PROFILE: UmaProfile = {
@@ -162,9 +167,10 @@ interface SpeechRecognitionResultEventLike {
 
 const NAV_ITEMS: Array<{ id: AppTab; label: string; shortLabel: string; icon: React.ReactNode }> = [
   { id: 'assistant', label: 'Assistant', shortLabel: 'Home', icon: <Mic className="w-4 h-4" /> },
-  { id: 'research', label: 'Research', shortLabel: 'Research', icon: <Globe className="w-4 h-4" /> },
+  { id: 'apps', label: 'Apps & Web', shortLabel: 'Apps', icon: <LayoutGrid className="w-4 h-4" /> },
+  { id: 'research', label: 'Research', shortLabel: 'Web', icon: <Globe className="w-4 h-4" /> },
   { id: 'skills', label: 'Skills', shortLabel: 'Skills', icon: <BookOpen className="w-4 h-4" /> },
-  { id: 'architecture', label: 'Architecture', shortLabel: 'Stack', icon: <Layers className="w-4 h-4" /> },
+  { id: 'architecture', label: 'Stack', shortLabel: 'Stack', icon: <Layers className="w-4 h-4" /> },
   { id: 'tax', label: 'Tax & Reports', shortLabel: 'Tax', icon: <Calculator className="w-4 h-4" /> },
 ];
 
@@ -197,6 +203,10 @@ export default function App() {
   const [contacts, setContacts] = useState<UmaContact[]>(() =>
     loadJson<UmaContact[]>(STORAGE_KEYS.contacts, [])
   );
+  const [preferredProvider, setPreferredProvider] = useState<AiProviderId>(() =>
+    loadJson<AiProviderId>(STORAGE_KEYS.provider, 'auto')
+  );
+  const [providerStatuses, setProviderStatuses] = useState<ProviderStatusItem[]>([]);
 
   const [wallpaperMode, setWallpaperMode] = useState(false);
   const [personalizeOpen, setPersonalizeOpen] = useState(false);
@@ -218,6 +228,8 @@ export default function App() {
 
   const [pendingResearchTopic, setPendingResearchTopic] = useState<string>('');
   const [taxIncomeOverride, setTaxIncomeOverride] = useState<number | null>(null);
+  const [initialAppsSubTab, setInitialAppsSubTab] = useState<AppsSubTab | undefined>(undefined);
+  const [initialBrowseInput, setInitialBrowseInput] = useState<string | undefined>(undefined);
 
   const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -340,6 +352,31 @@ export default function App() {
       // ignore
     }
   }, [contacts]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(STORAGE_KEYS.provider, JSON.stringify(preferredProvider));
+    } catch {
+      // ignore
+    }
+  }, [preferredProvider]);
+
+  useEffect(() => {
+    let active = true;
+    fetch('/api/providers')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (active && Array.isArray(data?.providers)) {
+          setProviderStatuses(data.providers as ProviderStatusItem[]);
+        }
+      })
+      .catch(() => {
+        // Offline — keep existing state
+      });
+    return () => {
+      active = false;
+    };
+  }, [personalizeOpen]);
 
   // Speech-reactive lip-sync pulse while Uma is speaking
   useEffect(() => {
@@ -887,6 +924,29 @@ export default function App() {
         };
       }
 
+      if (cmd.type === 'open_hub') {
+        const sub: AppsSubTab =
+          cmd.target === 'microsoft' || cmd.target === 'browser' ? cmd.target : 'google';
+        setInitialAppsSubTab(sub);
+        setActiveTab('apps');
+        return {
+          handled: true,
+          summary: cmd.label,
+          reply: `Done ${boss} — **${cmd.label}** open kar diya!`,
+        };
+      }
+
+      if (cmd.type === 'web_surf' && cmd.payload) {
+        setInitialAppsSubTab('browser');
+        setInitialBrowseInput(cmd.payload);
+        setActiveTab('apps');
+        return {
+          handled: true,
+          summary: cmd.label,
+          reply: `Web Browser me **“${cmd.payload}”** khol diya ${boss} — **Surf Web / Read Page** dabao live explore karne ke liye!`,
+        };
+      }
+
       if (cmd.type === 'navigate' && cmd.targetTab) {
         setActiveTab(cmd.targetTab);
         return {
@@ -1238,6 +1298,7 @@ export default function App() {
             imageBase64: attachment?.base64,
             imageMimeType: attachment?.mimeType,
             language,
+            preferredProvider,
             profile: {
               bossName: profile.bossName,
               bossTitle: profile.bossTitle,
@@ -1256,6 +1317,8 @@ export default function App() {
           role: 'assistant',
           text: data.reply,
           timestamp: nowLabel(),
+          providerUsed: typeof data.providerUsed === 'string' ? data.providerUsed : undefined,
+          modelUsed: typeof data.modelUsed === 'string' ? data.modelUsed : undefined,
         };
         setMessages((prev) => [...prev, replyMsg]);
         setAvatarMode('idle');
@@ -1277,7 +1340,7 @@ export default function App() {
         setChatLoading(false);
       }
     },
-    [executeLocalCommand, language, messages, outfitId, profile, speakReplies, speakText]
+    [executeLocalCommand, language, messages, outfitId, preferredProvider, profile, speakReplies, speakText]
   );
 
   const toggleListening = useCallback(() => {
@@ -1495,6 +1558,17 @@ export default function App() {
             </div>
           )}
 
+          {activeTab === 'apps' && (
+            <AppsBrowserHub
+              initialSubTab={initialAppsSubTab}
+              initialBrowseInput={initialBrowseInput}
+              onClearInitial={() => {
+                setInitialAppsSubTab(undefined);
+                setInitialBrowseInput(undefined);
+              }}
+            />
+          )}
+
           {activeTab === 'research' && (
             <ResearchView
               reports={reports}
@@ -1541,7 +1615,7 @@ export default function App() {
         {/* Mobile bottom thumb nav (compact h-14 = 56px; header + nav = 112px < 15% of 844px) */}
         <nav
           aria-label="Mobile navigation"
-          className="md:hidden fixed bottom-0 inset-x-0 z-40 h-14 bg-[#0f0c18]/88 backdrop-blur-xl border-t border-white/10 grid grid-cols-5"
+          className="md:hidden fixed bottom-0 inset-x-0 z-40 h-14 bg-[#0f0c18]/88 backdrop-blur-xl border-t border-white/10 grid grid-cols-6"
         >
           {NAV_ITEMS.map((item) => {
             const active = activeTab === item.id;
@@ -1598,6 +1672,9 @@ export default function App() {
         contacts={contacts}
         onAddContact={handleAddContact}
         onDeleteContact={handleDeleteContact}
+        preferredProvider={preferredProvider}
+        onPreferredProviderChange={setPreferredProvider}
+        providerStatuses={providerStatuses}
       />
 
       {/* Install / Direct APK Modal */}

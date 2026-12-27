@@ -1,10 +1,12 @@
 import type { OutfitId } from '../types';
 import { pickOutfitForContext, extractMemoryFact, runOfflineMath } from './offlineAgent';
 
-export type AppTab = 'assistant' | 'research' | 'skills' | 'architecture' | 'tax';
+export type AppTab = 'assistant' | 'apps' | 'research' | 'skills' | 'architecture' | 'tax';
 
 export type DeviceCommandType =
   | 'navigate'
+  | 'open_hub'
+  | 'web_surf'
   | 'research'
   | 'tax_estimate'
   | 'add_task'
@@ -135,6 +137,32 @@ export function parseDeviceCommand(rawInput: string, currentOutfit: OutfitId = '
 
   // 9. Navigation commands (English SVO + Hindi/Hinglish SOV)
   const hasNavVerb = /(open|show|go to|switch to|kholo|chalao|dikhao|jao)/i.test(lower);
+  if (/(google drive|google sheets|google docs|google slides|google forms|google tasks|google workspace|google apps)/i.test(lower)) {
+    return { type: 'open_hub', targetTab: 'apps', target: 'google', label: 'Opened Google Workspace Hub' };
+  }
+  if (/(microsoft|excel|onedrive|outlook|word doc|to do|m365|office 365)/i.test(lower)) {
+    return { type: 'open_hub', targetTab: 'apps', target: 'microsoft', label: 'Opened Microsoft 365 Hub' };
+  }
+  if (/^(?:browse|surf|internet explore|web surf|open url)[:\s]+(.+)$/i.test(text)) {
+    const m = text.match(/^(?:browse|surf|internet explore|web surf|open url)[:\s]+(.+)$/i);
+    if (m && m[1].trim().length > 2) {
+      return {
+        type: 'web_surf',
+        targetTab: 'apps',
+        target: 'browser',
+        payload: m[1].trim(),
+        label: `Surfing web: ${m[1].trim()}`,
+      };
+    }
+  }
+  if (hasNavVerb && /(web browser|browser|internet explorer|connected apps|apps hub)/i.test(lower)) {
+    return {
+      type: 'open_hub',
+      targetTab: 'apps',
+      target: /browser|internet/i.test(lower) ? 'browser' : 'google',
+      label: 'Opened Apps & Web Browser Hub',
+    };
+  }
   if ((hasNavVerb && /(research|khoj)/i.test(lower)) || /^(research|khoj)\s*(tab)?$/i.test(lower)) {
     return { type: 'navigate', targetTab: 'research', label: 'Opened Research tab' };
   }

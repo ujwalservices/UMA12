@@ -216,6 +216,15 @@ export const AssistantChatPanel: React.FC<AssistantChatPanelProps> = ({
                     <span style={{ color: 'var(--uma-accent)' }}>{msg.commandExecuted}</span>
                   </>
                 )}
+                {!msg.commandExecuted && msg.providerUsed && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="font-mono text-purple-200/60">
+                      {msg.providerUsed}
+                      {msg.modelUsed ? ` (${msg.modelUsed.split('/').pop()})` : ''}
+                    </span>
+                  </>
+                )}
               </div>
 
               <div

@@ -104,6 +104,27 @@ test('parses flashlight on and off voice commands', () => {
   assert.equal(off.payload, 'off');
 });
 
+test('parses Google Workspace, Microsoft 365, and web surf voice commands', () => {
+  const g = parseDeviceCommand('open google drive');
+  assert.equal(g.type, 'open_hub');
+  assert.equal(g.targetTab, 'apps');
+  assert.equal(g.target, 'google');
+
+  const ms = parseDeviceCommand('excel kholo');
+  assert.equal(ms.type, 'open_hub');
+  assert.equal(ms.targetTab, 'apps');
+  assert.equal(ms.target, 'microsoft');
+
+  const surf = parseDeviceCommand('surf latest GST rules 2026');
+  assert.equal(surf.type, 'web_surf');
+  assert.equal(surf.target, 'browser');
+  assert.equal(surf.payload, 'latest GST rules 2026');
+
+  const urlBrowse = parseDeviceCommand('browse https://example.com');
+  assert.equal(urlBrowse.type, 'web_surf');
+  assert.equal(urlBrowse.payload, 'https://example.com');
+});
+
 test('returns none for regular conversation prompts', () => {
   const res = parseDeviceCommand('Explain RAG architecture with a Python example');
   assert.equal(res.type, 'none');

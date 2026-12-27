@@ -1,9 +1,40 @@
 import 'dotenv/config';
 import express from 'express';
+import cookieParser from 'cookie-parser';
+import crypto from 'node:crypto';
+import dns from 'node:dns/promises';
 import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI } from '@google/genai';
+import {
+  PROVIDER_CATALOG,
+  buildProviderOrder,
+  getCooldownMs,
+  isQuotaOrRateLimitError,
+  normalizeBaseUrl,
+  parseKeyList,
+  pickNextAvailableKeyIndex,
+  type AiProviderId,
+  type ConcreteProviderId,
+} from './src/utils/providerRouter.ts';
+import {
+  MS_SESSION_COOKIE_NAME,
+  MS_STATE_COOKIE_NAME,
+  consumeOAuthState,
+  createOAuthState,
+  deleteMsSessionToken,
+  getMsSessionToken,
+  getRedirectUri,
+  isAllowedRequestOrigin,
+  renderOAuthCallbackHtml,
+  saveMsSessionToken,
+} from './server/msOauthHelpers.ts';
+import {
+  extractReadablePage,
+  isPrivateOrBlockedIp,
+  validateSafePublicUrl,
+} from './src/utils/webSafety.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -11,18 +42,340 @@ const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT) || 3000;
 const isProd = process.env.NODE_ENV === 'production';
 
-// Shared Gemini client for Interactions API
-const ai = new GoogleGenAI({
-  apiKey: process.env.GEMINI_API_KEY,
-  httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-});
+// Cached GoogleGenAI clients keyed by individual API key (never exposed to client)
+const geminiClientCache = new Map<string, GoogleGenAI>();
+const geminiAudioClientCache = new Map<string, GoogleGenAI>();
+const keyCooldownUntil = new Map<string, number>();
+const providerCursor = new Map<string, number>();
 
-// Dedicated v1beta client for TTS (gemini-3.8-flash-lite-tts)
-const audioAi = new GoogleGenAI({
-  apiKey: process.env.GEMINI_API_KEY,
-  apiVersion: 'v1beta',
-  httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-});
+function getProviderKeys(id: ConcreteProviderId): string[] {
+  switch (id) {
+    case 'gemini':
+      return parseKeyList(process.env.GEMINI_API_KEYS, process.env.GEMINI_API_KEY);
+    case 'claude':
+      return parseKeyList(
+        process.env.ANTHROPIC_API_KEYS,
+        process.env.ANTHROPIC_API_KEY,
+        process.env.CLAUDE_API_KEYS,
+        process.env.CLAUDE_API_KEY
+      );
+    case 'groq':
+      return parseKeyList(process.env.GROQ_API_KEYS, process.env.GROQ_API_KEY);
+    case 'meta':
+      return parseKeyList(
+        process.env.META_API_KEYS,
+        process.env.META_API_KEY,
+        process.env.MODEL_API_KEY
+      );
+    case 'openrouter':
+      return parseKeyList(process.env.OPENROUTER_API_KEYS, process.env.OPENROUTER_API_KEY);
+    case 'openai':
+      return parseKeyList(process.env.OPENAI_API_KEYS, process.env.OPENAI_API_KEY);
+    case 'manus':
+      return parseKeyList(process.env.MANUS_API_KEYS, process.env.MANUS_API_KEY);
+    case 'ollama':
+      return [];
+  }
+}
+
+function getProviderModel(id: ConcreteProviderId): string {
+  switch (id) {
+    case 'gemini':
+      return 'gemini-helium';
+    case 'claude':
+      return process.env.ANTHROPIC_MODEL?.trim() || 'claude-sonnet-5-6';
+    case 'groq':
+      return process.env.GROQ_MODEL?.trim() || 'llama-3.3-70b-versatile';
+    case 'meta':
+      return process.env.META_MODEL?.trim() || 'meta-llama/Llama-3.3-70B-Instruct';
+    case 'openrouter':
+      return process.env.OPENROUTER_MODEL?.trim() || 'meta-llama/llama-3.3-70b-instruct:free';
+    case 'openai':
+      return process.env.OPENAI_MODEL?.trim() || 'gpt-4o-mini';
+    case 'manus':
+      return 'manus-v2';
+    case 'ollama':
+      return process.env.OLLAMA_MODEL?.trim() || 'llama3.2';
+  }
+}
+
+function getProviderBaseUrl(id: ConcreteProviderId): string | null {
+  switch (id) {
+    case 'claude':
+      return normalizeBaseUrl(process.env.ANTHROPIC_BASE_URL) || 'https://api.anthropic.com';
+    case 'groq':
+      return 'https://api.groq.com/openai/v1';
+    case 'meta':
+      return normalizeBaseUrl(process.env.META_BASE_URL) || 'https://api.meta.ai/v1';
+    case 'openrouter':
+      return 'https://openrouter.ai/api/v1';
+    case 'openai':
+      return normalizeBaseUrl(process.env.OPENAI_BASE_URL) || 'https://api.openai.com/v1';
+    case 'manus':
+      return 'https://api.manus.ai';
+    case 'ollama':
+      return normalizeBaseUrl(process.env.OLLAMA_BASE_URL);
+    default:
+      return null;
+  }
+}
+
+function getConfiguredProviders(): ConcreteProviderId[] {
+  const active: ConcreteProviderId[] = [];
+  if (getProviderKeys('gemini').length > 0) active.push('gemini');
+  if (getProviderKeys('claude').length > 0) active.push('claude');
+  if (getProviderKeys('groq').length > 0) active.push('groq');
+  if (getProviderKeys('meta').length > 0) active.push('meta');
+  if (getProviderKeys('openrouter').length > 0) active.push('openrouter');
+  if (getProviderKeys('openai').length > 0) active.push('openai');
+  if (getProviderKeys('manus').length > 0) active.push('manus');
+  if (getProviderBaseUrl('ollama')) active.push('ollama');
+  return active;
+}
+
+function getGeminiClient(apiKey: string, audio = false): GoogleGenAI {
+  const cache = audio ? geminiAudioClientCache : geminiClientCache;
+  let client = cache.get(apiKey);
+  if (!client) {
+    client = new GoogleGenAI({
+      apiKey,
+      ...(audio ? { apiVersion: 'v1beta' as const } : {}),
+      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+    });
+    cache.set(apiKey, client);
+  }
+  return client;
+}
+
+async function callOpenAiCompatibleChat(opts: {
+  baseUrl: string;
+  apiKey?: string;
+  model: string;
+  systemPrompt: string;
+  history: Array<{ role: string; text: string }>;
+  prompt: string;
+  imageBase64?: string;
+  imageMimeType?: string;
+  extraHeaders?: Record<string, string>;
+}): Promise<string> {
+  const messages: Array<Record<string, unknown>> = [
+    { role: 'system', content: opts.systemPrompt },
+  ];
+  for (const turn of opts.history.slice(-8)) {
+    if (!turn || typeof turn.text !== 'string' || !turn.text.trim()) continue;
+    messages.push({
+      role: turn.role === 'assistant' ? 'assistant' : 'user',
+      content: turn.text.slice(0, 3000),
+    });
+  }
+  if (opts.imageBase64 && opts.imageMimeType) {
+    messages.push({
+      role: 'user',
+      content: [
+        { type: 'text', text: opts.prompt || 'Analyze this image accurately.' },
+        {
+          type: 'image_url',
+          image_url: { url: `data:${opts.imageMimeType};base64,${opts.imageBase64}` },
+        },
+      ],
+    });
+  } else {
+    messages.push({ role: 'user', content: opts.prompt });
+  }
+
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 25000);
+  try {
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      ...(opts.extraHeaders || {}),
+    };
+    if (opts.apiKey) headers.Authorization = `Bearer ${opts.apiKey}`;
+
+    const res = await fetch(`${opts.baseUrl}/chat/completions`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        model: opts.model,
+        messages,
+        temperature: 0.7,
+      }),
+      signal: controller.signal,
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      choices?: Array<{ message?: { content?: string } }>;
+      error?: { message?: string } | string;
+    };
+    if (!res.ok) {
+      const errMsg =
+        typeof data?.error === 'string'
+          ? data.error
+          : data?.error?.message || `Upstream HTTP ${res.status}`;
+      const err = new Error(errMsg) as Error & { status?: number };
+      err.status = res.status;
+      throw err;
+    }
+    const content = data?.choices?.[0]?.message?.content;
+    return typeof content === 'string' ? content.trim() : '';
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
+async function callAnthropicChat(opts: {
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+  systemPrompt: string;
+  history: Array<{ role: string; text: string }>;
+  prompt: string;
+  imageBase64?: string;
+  imageMimeType?: string;
+}): Promise<string> {
+  const messages: Array<{ role: 'user' | 'assistant'; content: unknown }> = [];
+  for (const turn of opts.history.slice(-8)) {
+    if (!turn || typeof turn.text !== 'string' || !turn.text.trim()) continue;
+    const role: 'user' | 'assistant' = turn.role === 'assistant' ? 'assistant' : 'user';
+    const text = turn.text.slice(0, 3000);
+    // Anthropic requires strictly alternating user/assistant turns
+    if (messages.length > 0 && messages[messages.length - 1].role === role) {
+      const prev = messages[messages.length - 1].content;
+      messages[messages.length - 1].content = `${typeof prev === 'string' ? prev : ''}\n${text}`;
+    } else if (messages.length === 0 && role === 'assistant') {
+      continue;
+    } else {
+      messages.push({ role, content: text });
+    }
+  }
+
+  const userContent: Array<Record<string, unknown>> = [];
+  if (opts.imageBase64 && opts.imageMimeType) {
+    userContent.push({
+      type: 'image',
+      source: {
+        type: 'base64',
+        media_type: opts.imageMimeType,
+        data: opts.imageBase64,
+      },
+    });
+  }
+  userContent.push({
+    type: 'text',
+    text: opts.prompt || 'Analyze this image accurately.',
+  });
+
+  if (messages.length > 0 && messages[messages.length - 1].role === 'user') {
+    const prevText =
+      typeof messages[messages.length - 1].content === 'string'
+        ? (messages[messages.length - 1].content as string)
+        : '';
+    messages[messages.length - 1].content = [
+      ...(prevText ? [{ type: 'text', text: prevText }] : []),
+      ...userContent,
+    ];
+  } else {
+    messages.push({ role: 'user', content: userContent });
+  }
+
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 25000);
+  try {
+    const res = await fetch(`${opts.baseUrl}/v1/messages`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-api-key': opts.apiKey,
+        'anthropic-version': process.env.ANTHROPIC_VERSION?.trim() || '2026-10-21',
+      },
+      body: JSON.stringify({
+        model: opts.model,
+        max_tokens: 2048,
+        system: opts.systemPrompt,
+        messages,
+      }),
+      signal: controller.signal,
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      content?: Array<{ type?: string; text?: string }>;
+      error?: { message?: string } | string;
+    };
+    if (!res.ok) {
+      const errMsg =
+        typeof data?.error === 'string'
+          ? data.error
+          : data?.error?.message || `Anthropic HTTP ${res.status}`;
+      const err = new Error(errMsg) as Error & { status?: number };
+      err.status = res.status;
+      throw err;
+    }
+    const text = (data.content || [])
+      .filter((block) => block?.type === 'text' && typeof block.text === 'string')
+      .map((block) => block.text)
+      .join('\n')
+      .trim();
+    return text;
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
+async function callManusTask(opts: {
+  baseUrl: string;
+  apiKey: string;
+  prompt: string;
+}): Promise<string> {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 25000);
+  try {
+    const res = await fetch(`${opts.baseUrl}/v2/task.create`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-manus-api-key': opts.apiKey,
+      },
+      body: JSON.stringify({
+        message: {
+          content: opts.prompt,
+        },
+      }),
+      signal: controller.signal,
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      task_id?: string;
+      task_title?: string;
+      task_url?: string;
+      share_url?: string;
+      error?: { code?: string; message?: string };
+    };
+    if (!res.ok || data.ok === false) {
+      const errMsg = data?.error?.message || `Manus HTTP ${res.status}`;
+      const err = new Error(errMsg) as Error & { status?: number };
+      err.status = res.status;
+      throw err;
+    }
+    const safeUrl =
+      typeof data.task_url === 'string' && /^https:\/\//i.test(data.task_url)
+        ? data.task_url
+        : undefined;
+    const title = typeof data.task_title === 'string' && data.task_title.trim()
+      ? data.task_title.trim()
+      : 'Manus Task';
+    const taskId = typeof data.task_id === 'string' ? data.task_id.trim() : '';
+
+    const lines = [
+      `**Manus AI Task Created**`,
+      `- **Title:** ${title}`,
+      ...(taskId ? [`- **Task ID:** \`${taskId}\``] : []),
+      ...(safeUrl ? [`- **Live Link:** [Open task in Manus](${safeUrl})`] : []),
+      '',
+      'Manus ek async agent task API hai — task cloud par run ho raha hai. Upar diye link se live progress aur final output dekh sakte ho.',
+    ];
+    return lines.join('\n');
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
 
 const UMA_SYSTEM_INSTRUCTION = `You are Uma, a sharp, warm, senior AI architect and personal assistant.
 You fluently understand and respond in the user's preferred language (Hinglish, Hindi, or English).
@@ -158,22 +511,51 @@ function ensureApiKey(res: express.Response): boolean {
 
 async function startServer() {
   const app = express();
+  app.set('trust proxy', 1);
   app.use(express.json({ limit: '12mb' }));
+  app.use(cookieParser());
 
   app.get('/api/health', (_req, res) => {
+    const configured = getConfiguredProviders();
     res.json({
       ok: true,
-      hasApiKey: Boolean(process.env.GEMINI_API_KEY),
+      hasApiKey: getProviderKeys('gemini').length > 0,
+      providersConfigured: configured.length,
       model: 'gemini-helium',
       deepResearchMode: 'grounded_search_free_tier',
     });
   });
 
-  // Multimodal Chat / Voice / Coding / Vision Endpoint
-  app.post('/api/chat', async (req, res) => {
-    if (!ensureApiKey(res)) return;
+  // Safe provider metadata (NEVER exposes API keys or secret fragments)
+  app.get('/api/providers', (_req, res) => {
+    const providers = PROVIDER_CATALOG.map((meta) => {
+      const keys = getProviderKeys(meta.id);
+      const isOllama = meta.id === 'ollama';
+      const configured = isOllama ? Boolean(getProviderBaseUrl('ollama')) : keys.length > 0;
+      return {
+        id: meta.id,
+        label: meta.label,
+        kind: meta.kind,
+        envVarHint: meta.envVarHint,
+        defaultModel: getProviderModel(meta.id),
+        configured,
+        keyCount: isOllama ? (configured ? 1 : 0) : keys.length,
+        supportsVision:
+          meta.id === 'gemini' ||
+          meta.id === 'claude' ||
+          meta.id === 'openai' ||
+          meta.id === 'openrouter',
+      };
+    });
+    res.json({
+      providers,
+      order: buildProviderOrder('auto', getConfiguredProviders(), process.env.PROVIDER_ORDER),
+    });
+  });
 
-    const { message, history, imageBase64, imageMimeType, language, profile } = req.body ?? {};
+  // Multimodal Chat / Voice / Coding / Vision Endpoint (multi-key + open-source failover)
+  app.post('/api/chat', async (req, res) => {
+    const { message, history, imageBase64, imageMimeType, language, profile, preferredProvider } = req.body ?? {};
     const prompt = typeof message === 'string' ? message.trim() : '';
 
     if (!prompt && !imageBase64) {
@@ -217,64 +599,270 @@ async function startServer() {
 - Be honest about web platform limits: in-app Live Wallpaper Mode floats full-body inside Uma, while floating over other Android apps (SYSTEM_ALERT_WINDOW) or OS home-screen WallpaperService requires building the native Android APK via Capacitor/Kotlin.
 ${memoryList ? `\nSaved facts you remember about ${bossName}:\n${memoryList}` : ''}`;
 
-      const inputSteps: Array<Record<string, unknown>> = [];
+      const allowedMimes = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'];
+      const hasImage =
+        typeof imageBase64 === 'string' &&
+        imageBase64.length > 0 &&
+        typeof imageMimeType === 'string';
+      if (hasImage && !allowedMimes.includes(imageMimeType)) {
+        res.status(400).json({ error: 'Unsupported image type. Use PNG, JPEG, WebP, or GIF.' });
+        return;
+      }
 
-      if (Array.isArray(history)) {
-        const recent = history.slice(-8);
-        for (const turn of recent) {
-          if (!turn || typeof turn.text !== 'string' || !turn.text.trim()) continue;
-          if (turn.role === 'user') {
-            inputSteps.push({
-              type: 'user_input',
-              content: [{ type: 'text', text: turn.text.slice(0, 3000) }],
+      const safeHistory = Array.isArray(history) ? history.slice(-8) : [];
+      const fullSystemPrompt = `${UMA_SYSTEM_INSTRUCTION}\n\n${personaBlock}\n\nLanguage preference: ${langHint}`;
+      const configured = getConfiguredProviders();
+      if (configured.length === 0) {
+        res.status(503).json({
+          error:
+            'No AI provider is configured on the server. Add GEMINI_API_KEYS, ANTHROPIC_API_KEYS, GROQ_API_KEYS, META_API_KEYS, OPENROUTER_API_KEYS, OPENAI_API_KEYS, MANUS_API_KEYS, or OLLAMA_BASE_URL in server environment variables.',
+        });
+        return;
+      }
+
+      const validProviders: AiProviderId[] = [
+        'auto',
+        'gemini',
+        'claude',
+        'groq',
+        'meta',
+        'openrouter',
+        'openai',
+        'manus',
+        'ollama',
+      ];
+      const pref: AiProviderId = validProviders.includes(preferredProvider) ? preferredProvider : 'auto';
+      const order = buildProviderOrder(pref, configured, process.env.PROVIDER_ORDER);
+
+      let lastErr: unknown = null;
+      let attempts = 0;
+
+      for (const providerId of order) {
+        const model = getProviderModel(providerId);
+        // Skip vision-incapable providers when user attached an image if another provider is available
+        if (
+          hasImage &&
+          (providerId === 'groq' || providerId === 'meta' || providerId === 'manus' || providerId === 'ollama') &&
+          order.length > 1
+        ) {
+          continue;
+        }
+
+        if (providerId === 'gemini') {
+          const keys = getProviderKeys('gemini');
+          const startCursor = providerCursor.get('gemini') ?? 0;
+          for (let tries = 0; tries < keys.length; tries++) {
+            const now = Date.now();
+            const idx = pickNextAvailableKeyIndex(keys, keyCooldownUntil, 'gemini', (startCursor + tries) % keys.length, now);
+            if (idx === -1) break;
+            const key = keys[idx];
+            attempts++;
+            try {
+              const client = getGeminiClient(key, false);
+              const inputSteps: Array<Record<string, unknown>> = [];
+              for (const turn of safeHistory) {
+                if (!turn || typeof turn.text !== 'string' || !turn.text.trim()) continue;
+                inputSteps.push({
+                  type: turn.role === 'assistant' ? 'model_output' : 'user_input',
+                  content: [{ type: 'text', text: turn.text.slice(0, 3000) }],
+                });
+              }
+              const currentContent: Array<Record<string, unknown>> = [];
+              if (hasImage) {
+                currentContent.push({ type: 'image', mime_type: imageMimeType, data: imageBase64 });
+              }
+              currentContent.push({
+                type: 'text',
+                text: prompt || 'Analyze this image in detail and explain key findings or actionable steps.',
+              });
+              const interactionInput =
+                inputSteps.length > 0
+                  ? [...inputSteps, { type: 'user_input', content: currentContent }]
+                  : currentContent;
+
+              const interaction = await client.interactions.create({
+                model,
+                input: interactionInput as never,
+                system_instruction: fullSystemPrompt,
+                generation_config: { thinking_level: 'low' },
+                store: false,
+              });
+              providerCursor.set('gemini', (idx + 1) % keys.length);
+              const text = extractFullOutputText(interaction as unknown as { output_text?: string; steps?: unknown[] });
+              res.json({
+                reply: text || 'No response text was returned by the model.',
+                providerUsed: 'gemini',
+                modelUsed: model,
+                failoverUsed: attempts > 1,
+              });
+              return;
+            } catch (err) {
+              lastErr = err;
+              const e = err as { status?: number; message?: string };
+              if (isQuotaOrRateLimitError(e?.status, String(e?.message || ''))) {
+                keyCooldownUntil.set(`gemini:${idx}`, Date.now() + getCooldownMs(String(e?.message || '')));
+                continue;
+              }
+              break;
+            }
+          }
+          continue;
+        }
+
+        // Anthropic Claude (Messages API with multi-key rotation)
+        if (providerId === 'claude') {
+          const baseUrl = getProviderBaseUrl('claude');
+          const keys = getProviderKeys('claude');
+          if (!baseUrl || keys.length === 0) continue;
+          const startCursor = providerCursor.get('claude') ?? 0;
+          for (let tries = 0; tries < keys.length; tries++) {
+            const idx = pickNextAvailableKeyIndex(keys, keyCooldownUntil, 'claude', (startCursor + tries) % keys.length, Date.now());
+            if (idx === -1) break;
+            attempts++;
+            try {
+              const text = await callAnthropicChat({
+                baseUrl,
+                apiKey: keys[idx],
+                model,
+                systemPrompt: fullSystemPrompt,
+                history: safeHistory,
+                prompt: prompt || 'Analyze this image accurately.',
+                imageBase64: hasImage ? imageBase64 : undefined,
+                imageMimeType: hasImage ? imageMimeType : undefined,
+              });
+              providerCursor.set('claude', (idx + 1) % keys.length);
+              res.json({
+                reply: text || 'Claude returned an empty response.',
+                providerUsed: 'claude',
+                modelUsed: model,
+                failoverUsed: attempts > 1,
+              });
+              return;
+            } catch (err) {
+              lastErr = err;
+              const e = err as { status?: number; message?: string };
+              if (isQuotaOrRateLimitError(e?.status, String(e?.message || ''))) {
+                keyCooldownUntil.set(`claude:${idx}`, Date.now() + getCooldownMs(String(e?.message || '')));
+                continue;
+              }
+              break;
+            }
+          }
+          continue;
+        }
+
+        // Manus AI Agent (v2 async task.create with multi-key rotation)
+        if (providerId === 'manus') {
+          const baseUrl = getProviderBaseUrl('manus');
+          const keys = getProviderKeys('manus');
+          if (!baseUrl || keys.length === 0) continue;
+          const startCursor = providerCursor.get('manus') ?? 0;
+          for (let tries = 0; tries < keys.length; tries++) {
+            const idx = pickNextAvailableKeyIndex(keys, keyCooldownUntil, 'manus', (startCursor + tries) % keys.length, Date.now());
+            if (idx === -1) break;
+            attempts++;
+            try {
+              const text = await callManusTask({
+                baseUrl,
+                apiKey: keys[idx],
+                prompt: prompt || 'Execute this task for Boss Ujwal.',
+              });
+              providerCursor.set('manus', (idx + 1) % keys.length);
+              res.json({
+                reply: text,
+                providerUsed: 'manus',
+                modelUsed: model,
+                failoverUsed: attempts > 1,
+              });
+              return;
+            } catch (err) {
+              lastErr = err;
+              const e = err as { status?: number; message?: string };
+              if (isQuotaOrRateLimitError(e?.status, String(e?.message || ''))) {
+                keyCooldownUntil.set(`manus:${idx}`, Date.now() + getCooldownMs(String(e?.message || '')));
+                continue;
+              }
+              break;
+            }
+          }
+          continue;
+        }
+
+        // Open-source local Ollama (no API key needed!)
+        if (providerId === 'ollama') {
+          const baseUrl = getProviderBaseUrl('ollama');
+          if (!baseUrl) continue;
+          attempts++;
+          try {
+            const text = await callOpenAiCompatibleChat({
+              baseUrl,
+              model,
+              systemPrompt: fullSystemPrompt,
+              history: safeHistory,
+              prompt: prompt || 'Hello!',
             });
-          } else if (turn.role === 'assistant') {
-            inputSteps.push({
-              type: 'model_output',
-              content: [{ type: 'text', text: turn.text.slice(0, 3000) }],
+            res.json({
+              reply: text || 'Ollama returned an empty response.',
+              providerUsed: 'ollama',
+              modelUsed: model,
+              failoverUsed: attempts > 1,
             });
+            return;
+          } catch (err) {
+            lastErr = err;
+            continue;
+          }
+        }
+
+        // Groq / Meta / OpenRouter / OpenAI-compatible multi-key rotation
+        const baseUrl = getProviderBaseUrl(providerId);
+        const keys = getProviderKeys(providerId);
+        if (!baseUrl || keys.length === 0) continue;
+
+        const startCursor = providerCursor.get(providerId) ?? 0;
+        for (let tries = 0; tries < keys.length; tries++) {
+          const idx = pickNextAvailableKeyIndex(keys, keyCooldownUntil, providerId, (startCursor + tries) % keys.length, Date.now());
+          if (idx === -1) break;
+          attempts++;
+          try {
+            const text = await callOpenAiCompatibleChat({
+              baseUrl,
+              apiKey: keys[idx],
+              model,
+              systemPrompt: fullSystemPrompt,
+              history: safeHistory,
+              prompt: prompt || 'Analyze this image accurately.',
+              imageBase64: hasImage ? imageBase64 : undefined,
+              imageMimeType: hasImage ? imageMimeType : undefined,
+              extraHeaders:
+                providerId === 'openrouter'
+                  ? { 'HTTP-Referer': process.env.APP_URL || 'http://localhost:3000', 'X-Title': 'Uma AI Assistant' }
+                  : undefined,
+            });
+            providerCursor.set(providerId, (idx + 1) % keys.length);
+            res.json({
+              reply: text || 'No response text was returned by the model.',
+              providerUsed: providerId,
+              modelUsed: model,
+              failoverUsed: attempts > 1,
+            });
+            return;
+          } catch (err) {
+            lastErr = err;
+            const e = err as { status?: number; message?: string };
+            if (isQuotaOrRateLimitError(e?.status, String(e?.message || ''))) {
+              keyCooldownUntil.set(`${providerId}:${idx}`, Date.now() + getCooldownMs(String(e?.message || '')));
+              continue;
+            }
+            break;
           }
         }
       }
 
-      const currentContent: Array<Record<string, unknown>> = [];
-      if (typeof imageBase64 === 'string' && imageBase64.length > 0 && typeof imageMimeType === 'string') {
-        const allowedMimes = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'];
-        if (!allowedMimes.includes(imageMimeType)) {
-          res.status(400).json({ error: 'Unsupported image type. Use PNG, JPEG, WebP, or GIF.' });
-          return;
-        }
-        currentContent.push({
-          type: 'image',
-          mime_type: imageMimeType,
-          data: imageBase64,
-        });
-      }
-      currentContent.push({
-        type: 'text',
-        text: prompt || 'Analyze this image in detail and explain key findings or actionable steps.',
-      });
-
-      const interactionInput =
-        inputSteps.length > 0
-          ? [...inputSteps, { type: 'user_input', content: currentContent }]
-          : currentContent;
-
-      const interaction = await ai.interactions.create({
-        model: 'gemini-helium',
-        input: interactionInput as never,
-        system_instruction: `${UMA_SYSTEM_INSTRUCTION}\n\n${personaBlock}\n\nLanguage preference: ${langHint}`,
-        generation_config: {
-          thinking_level: 'low',
-        },
-        store: false,
-      });
-
-      const text = extractFullOutputText(interaction as unknown as { output_text?: string; steps?: unknown[] });
-      res.json({
-        reply: text || 'No response text was returned by the model.',
-        modelUsed: 'gemini-helium',
-      });
+      const { status, message: msg } = formatApiError(
+        lastErr ?? new Error('All configured AI keys/providers are currently rate-limited. Add backup keys or local Ollama in server env.')
+      );
+      res.status(status).json({ error: msg });
     } catch (err) {
       const { status, message: msg } = formatApiError(err);
       res.status(status).json({ error: msg });
@@ -304,7 +892,9 @@ ${memoryList ? `\nSaved facts you remember about ${bossName}:\n${memoryList}` : 
       : `Research the following topic thoroughly using live web search to verify up-to-date facts, versions, and regulations:\n\n"${cleanTopic}"\n\n${depthGuide}`;
 
     try {
-      const interaction = await ai.interactions.create({
+      const gKeys = getProviderKeys('gemini');
+      const researchClient = getGeminiClient(gKeys[0] || process.env.GEMINI_API_KEY || '', false);
+      const interaction = await researchClient.interactions.create({
         model: 'gemini-helium',
         input: promptText,
         system_instruction: `${UMA_SYSTEM_INSTRUCTION}\n\nCite real facts from search results accurately. Do not fabricate URLs or unverified statistics. Match the user's language style (English or Hinglish) cleanly.`,
@@ -384,65 +974,68 @@ ${memoryList ? `\nSaved facts you remember about ${bossName}:\n${memoryList}` : 
     let sawQuotaError = false;
     let lastError: unknown = null;
 
+    const ttsKeys = getProviderKeys('gemini');
     for (const model of TTS_MODELS) {
-      const cooldownEnd = ttsModelCooldownUntil.get(model) ?? 0;
-      if (now < cooldownEnd) {
-        sawQuotaError = true;
-        continue;
-      }
+      for (let keyIdx = 0; keyIdx < ttsKeys.length; keyIdx++) {
+        const slotKey = `tts:${model}:${keyIdx}`;
+        const cooldownEnd = ttsModelCooldownUntil.get(slotKey) ?? 0;
+        if (now < cooldownEnd) {
+          sawQuotaError = true;
+          continue;
+        }
 
-      try {
-        const interaction = await audioAi.interactions.create(
-          {
-            model,
-            input: [
-              {
-                type: 'text',
-                text: cleanText,
-                annotations: [
+        try {
+          const ttsClient = getGeminiClient(ttsKeys[keyIdx], true);
+          const interaction = await ttsClient.interactions.create(
+            {
+              model,
+              input: [
+                {
+                  type: 'text',
+                  text: cleanText,
+                  annotations: [
+                    {
+                      type: 'speech_metadata',
+                      style: stylePrompt,
+                    },
+                  ],
+                },
+              ],
+              response_format: { type: 'audio' },
+              generation_config: {
+                speech_config: [
                   {
-                    type: 'speech_metadata',
-                    style: stylePrompt,
+                    language: ttsLang,
+                    voice: selectedVoice,
                   },
                 ],
               },
-            ],
-            response_format: { type: 'audio' },
-            generation_config: {
-              speech_config: [
-                {
-                  language: ttsLang,
-                  voice: selectedVoice,
-                },
-              ],
-            },
-            store: false,
-          } as never,
-          { timeout: 10000, maxRetries: 0 } as never
-        );
+              store: false,
+            } as never,
+            { timeout: 10000, maxRetries: 0 } as never
+          );
 
-        const audio = (interaction as unknown as { output_audio?: { data?: string; mime_type?: string } }).output_audio;
-        if (audio?.data) {
-          const payload = {
-            audioBase64: audio.data,
-            mimeType: audio.mime_type || 'audio/wav',
-            voice: selectedVoice,
-            model,
-          };
-          cacheTtsClip(cacheKey, payload);
-          res.json({ ...payload, cached: false });
-          return;
-        }
-      } catch (err) {
-        lastError = err;
-        const e = err as { status?: number; message?: string };
-        const raw = String(e?.message || '');
-        if (e?.status === 429 || /RESOURCE_EXHAUSTED|quota|Rate limit/i.test(raw)) {
-          sawQuotaError = true;
-          // Pause retrying this exhausted model briefly so future requests fail over instantaneously
-          const cooldownMs = /per day/i.test(raw) ? 10 * 60 * 1000 : 45 * 1000;
-          ttsModelCooldownUntil.set(model, Date.now() + cooldownMs);
-          continue;
+          const audio = (interaction as unknown as { output_audio?: { data?: string; mime_type?: string } }).output_audio;
+          if (audio?.data) {
+            const payload = {
+              audioBase64: audio.data,
+              mimeType: audio.mime_type || 'audio/wav',
+              voice: selectedVoice,
+              model,
+            };
+            cacheTtsClip(cacheKey, payload);
+            res.json({ ...payload, cached: false });
+            return;
+          }
+        } catch (err) {
+          lastError = err;
+          const e = err as { status?: number; message?: string };
+          const raw = String(e?.message || '');
+          if (isQuotaOrRateLimitError(e?.status, raw)) {
+            sawQuotaError = true;
+            ttsModelCooldownUntil.set(slotKey, Date.now() + getCooldownMs(raw));
+            continue;
+          }
         }
       }
     }
@@ -458,6 +1051,562 @@ ${memoryList ? `\nSaved facts you remember about ${bossName}:\n${memoryList}` : 
 
     const { status, message: msg } = formatApiError(lastError ?? new Error('TTS unavailable'));
     res.status(status).json({ error: msg, code: 'TTS_FAILED' });
+  });
+
+  // ============================================================================
+  // Microsoft 365 / Graph OAuth 2.0 (3P Popup Flow — Server-Side Secrets Only)
+  // ============================================================================
+  const MS_BASE_COOKIE = {
+    httpOnly: true,
+    secure: true,
+    sameSite: 'none' as const,
+    path: '/',
+  };
+  const MS_STATE_COOKIE = {
+    httpOnly: true,
+    secure: true,
+    sameSite: 'none' as const,
+    path: '/auth/callback',
+  };
+  const MS_SCOPES = [
+    'openid',
+    'profile',
+    'email',
+    'User.Read',
+    'Files.ReadWrite',
+    'Mail.Read',
+    'Mail.Send',
+    'Calendars.ReadWrite',
+    'Tasks.ReadWrite',
+  ].join(' ');
+
+  function getMsTenant(): string {
+    const raw = (process.env['MICROSOFT_TENANT'] || 'common').trim();
+    return /^[a-zA-Z0-9.-]+$/.test(raw) ? raw : 'common';
+  }
+
+  function requireMsToken(req: express.Request, res: express.Response): string | null {
+    const sid = req.cookies?.[MS_SESSION_COOKIE_NAME] as string | undefined;
+    const token = getMsSessionToken(sid);
+    if (!token) {
+      res.status(401).json({ error: 'Microsoft 365 is not connected. Please connect first.' });
+      return null;
+    }
+    return token;
+  }
+
+  async function msGraphFetch<T>(
+    urlPath: string,
+    token: string,
+    init?: RequestInit
+  ): Promise<{ ok: boolean; status: number; data: T }> {
+    const resp = await fetch(`https://graph.microsoft.com/v1.0${urlPath}`, {
+      ...init,
+      headers: {
+        Authorization: `Bearer ${token}`,
+        ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
+        ...(init?.headers || {}),
+      },
+    });
+    if (resp.status === 204 || resp.status === 202) {
+      return { ok: true, status: resp.status, data: {} as T };
+    }
+    const data = (await resp.json().catch(() => ({}))) as T;
+    return { ok: resp.ok, status: resp.status, data };
+  }
+
+  app.get('/api/ms/auth/status', (req, res) => {
+    const configured = Boolean(
+      process.env['MICROSOFT_CLIENT_ID']?.trim() &&
+      process.env['MICROSOFT_CLIENT_SECRET']?.trim()
+    );
+    const sid = req.cookies?.[MS_SESSION_COOKIE_NAME] as string | undefined;
+    res.json({
+      configured,
+      connected: Boolean(getMsSessionToken(sid)),
+    });
+  });
+
+  app.get('/api/ms/auth/url', (_req, res) => {
+    const clientId = process.env['MICROSOFT_CLIENT_ID']?.trim();
+    if (!clientId) {
+      res.status(500).json({
+        error: 'MICROSOFT_CLIENT_ID is not configured in Settings > Secrets.',
+      });
+      return;
+    }
+    const { state, nonce } = createOAuthState();
+    res.cookie(MS_STATE_COOKIE_NAME, nonce, {
+      ...MS_STATE_COOKIE,
+      maxAge: 10 * 60 * 1000,
+    });
+    const tenant = getMsTenant();
+    const params = new URLSearchParams({
+      client_id: clientId,
+      response_type: 'code',
+      redirect_uri: getRedirectUri('/auth/callback'),
+      response_mode: 'query',
+      scope: MS_SCOPES,
+      state,
+      prompt: 'select_account',
+    });
+    res.json({
+      url: `https://login.microsoftonline.com/${tenant}/oauth2/v2.0/authorize?${params.toString()}`,
+    });
+  });
+
+  app.get(['/auth/callback', '/auth/callback/'], async (req, res) => {
+    const error = typeof req.query['error'] === 'string' ? req.query['error'] : undefined;
+    const errorDesc =
+      typeof req.query['error_description'] === 'string' ? req.query['error_description'] : undefined;
+    const code = typeof req.query['code'] === 'string' ? req.query['code'] : undefined;
+    const state = typeof req.query['state'] === 'string' ? req.query['state'] : undefined;
+    const stateNonce = req.cookies?.[MS_STATE_COOKIE_NAME] as string | undefined;
+
+    res.clearCookie(MS_STATE_COOKIE_NAME, MS_STATE_COOKIE);
+
+    if (error || !code || !consumeOAuthState(state, stateNonce)) {
+      res
+        .status(400)
+        .type('html')
+        .send(renderOAuthCallbackHtml(false, errorDesc || error || 'Invalid OAuth state'));
+      return;
+    }
+
+    try {
+      const tenant = getMsTenant();
+      const tokenResp = await fetch(
+        `https://login.microsoftonline.com/${tenant}/oauth2/v2.0/token`,
+        {
+          method: 'POST',
+          headers: {
+            Accept: 'application/json',
+            'Content-Type': 'application/x-www-form-urlencoded',
+          },
+          body: new URLSearchParams({
+            client_id: process.env['MICROSOFT_CLIENT_ID'] || '',
+            client_secret: process.env['MICROSOFT_CLIENT_SECRET'] || '',
+            grant_type: 'authorization_code',
+            code,
+            redirect_uri: getRedirectUri('/auth/callback'),
+            scope: MS_SCOPES,
+          }),
+        }
+      );
+      const tokenData = (await tokenResp.json().catch(() => ({}))) as {
+        access_token?: string;
+        error_description?: string;
+        error?: string;
+      };
+      if (!tokenResp.ok || !tokenData.access_token) {
+        throw new Error(tokenData.error_description || tokenData.error || 'Token exchange failed');
+      }
+      const sessionId = crypto.randomBytes(32).toString('hex');
+      saveMsSessionToken(sessionId, tokenData.access_token);
+      res.cookie(MS_SESSION_COOKIE_NAME, sessionId, {
+        ...MS_BASE_COOKIE,
+        maxAge: 7 * 24 * 60 * 60 * 1000,
+      });
+      res.type('html').send(renderOAuthCallbackHtml(true));
+    } catch (err) {
+      console.error('Microsoft OAuth callback error:', err);
+      res.status(500).type('html').send(renderOAuthCallbackHtml(false, 'Token exchange failed'));
+    }
+  });
+
+  app.post('/api/ms/auth/logout', (req, res) => {
+    if (!isAllowedRequestOrigin(req.headers.origin)) {
+      res.status(403).json({ error: 'Forbidden origin' });
+      return;
+    }
+    const sid = req.cookies?.[MS_SESSION_COOKIE_NAME] as string | undefined;
+    deleteMsSessionToken(sid);
+    res.clearCookie(MS_SESSION_COOKIE_NAME, MS_BASE_COOKIE);
+    res.json({ ok: true });
+  });
+
+  app.get('/api/ms/profile', async (req, res) => {
+    const token = requireMsToken(req, res);
+    if (!token) return;
+    try {
+      const r = await msGraphFetch<Record<string, unknown>>(
+        '/me?$select=displayName,mail,userPrincipalName',
+        token
+      );
+      res.status(r.status).json(r.data);
+    } catch {
+      res.status(500).json({ error: 'Failed to load Microsoft profile.' });
+    }
+  });
+
+  app.get('/api/ms/drive', async (req, res) => {
+    const token = requireMsToken(req, res);
+    if (!token) return;
+    const q = typeof req.query['q'] === 'string' ? req.query['q'].trim() : '';
+    try {
+      const pathPart = q
+        ? `/me/drive/root/search(q='${encodeURIComponent(q.replace(/'/g, "''"))}')?$top=20&$select=id,name,size,lastModifiedDateTime,webUrl,file,folder`
+        : '/me/drive/root/children?$top=20&$select=id,name,size,lastModifiedDateTime,webUrl,file,folder';
+      const r = await msGraphFetch<{ value?: unknown[] }>(pathPart, token);
+      res.status(r.status).json(r.data);
+    } catch {
+      res.status(500).json({ error: 'Failed to list OneDrive files.' });
+    }
+  });
+
+  app.get('/api/ms/excel/sheets', async (req, res) => {
+    const token = requireMsToken(req, res);
+    if (!token) return;
+    const itemId = typeof req.query['itemId'] === 'string' ? req.query['itemId'].trim() : '';
+    if (!itemId || !/^[a-zA-Z0-9!_-]+$/.test(itemId)) {
+      res.status(400).json({ error: 'Valid OneDrive Excel itemId is required.' });
+      return;
+    }
+    try {
+      const r = await msGraphFetch(
+        `/me/drive/items/${encodeURIComponent(itemId)}/workbook/worksheets?$select=id,name`,
+        token
+      );
+      res.status(r.status).json(r.data);
+    } catch {
+      res.status(500).json({ error: 'Failed to read Excel worksheets.' });
+    }
+  });
+
+  app.get('/api/ms/excel/range', async (req, res) => {
+    const token = requireMsToken(req, res);
+    if (!token) return;
+    const itemId = typeof req.query['itemId'] === 'string' ? req.query['itemId'].trim() : '';
+    const sheet = typeof req.query['sheet'] === 'string' ? req.query['sheet'].trim() : 'Sheet1';
+    const address =
+      typeof req.query['address'] === 'string' && /^[A-Za-z0-9:]+$/.test(req.query['address'])
+        ? req.query['address']
+        : 'A1:F15';
+    if (!itemId || !/^[a-zA-Z0-9!_-]+$/.test(itemId)) {
+      res.status(400).json({ error: 'Valid OneDrive Excel itemId is required.' });
+      return;
+    }
+    try {
+      const safeSheet = encodeURIComponent(sheet.replace(/'/g, "''"));
+      const r = await msGraphFetch(
+        `/me/drive/items/${encodeURIComponent(itemId)}/workbook/worksheets('${safeSheet}')/range(address='${address}')?$select=address,values,text`,
+        token
+      );
+      res.status(r.status).json(r.data);
+    } catch {
+      res.status(500).json({ error: 'Failed to read Excel range.' });
+    }
+  });
+
+  app.patch('/api/ms/excel/range', async (req, res) => {
+    if (!isAllowedRequestOrigin(req.headers.origin)) {
+      res.status(403).json({ error: 'Forbidden origin' });
+      return;
+    }
+    const token = requireMsToken(req, res);
+    if (!token) return;
+    const { itemId, sheet, address, values } = req.body ?? {};
+    if (
+      typeof itemId !== 'string' ||
+      !/^[a-zA-Z0-9!_-]+$/.test(itemId) ||
+      typeof sheet !== 'string' ||
+      !sheet.trim() ||
+      typeof address !== 'string' ||
+      !/^[A-Za-z0-9:]+$/.test(address) ||
+      !Array.isArray(values)
+    ) {
+      res.status(400).json({ error: 'Valid itemId, sheet, address, and values array are required.' });
+      return;
+    }
+    try {
+      const safeSheet = encodeURIComponent(sheet.trim().replace(/'/g, "''"));
+      const r = await msGraphFetch(
+        `/me/drive/items/${encodeURIComponent(itemId)}/workbook/worksheets('${safeSheet}')/range(address='${address}')`,
+        token,
+        { method: 'PATCH', body: JSON.stringify({ values }) }
+      );
+      res.status(r.status).json(r.data);
+    } catch {
+      res.status(500).json({ error: 'Failed to update Excel range.' });
+    }
+  });
+
+  app.get('/api/ms/mail', async (req, res) => {
+    const token = requireMsToken(req, res);
+    if (!token) return;
+    try {
+      const r = await msGraphFetch(
+        '/me/messages?$top=10&$select=id,subject,from,receivedDateTime,bodyPreview,webLink&$orderby=receivedDateTime desc',
+        token
+      );
+      res.status(r.status).json(r.data);
+    } catch {
+      res.status(500).json({ error: 'Failed to load Outlook messages.' });
+    }
+  });
+
+  app.post('/api/ms/mail/send', async (req, res) => {
+    if (!isAllowedRequestOrigin(req.headers.origin)) {
+      res.status(403).json({ error: 'Forbidden origin' });
+      return;
+    }
+    const token = requireMsToken(req, res);
+    if (!token) return;
+    const { to, subject, body } = req.body ?? {};
+    if (typeof to !== 'string' || !to.includes('@') || typeof body !== 'string' || !body.trim()) {
+      res.status(400).json({ error: 'Valid recipient email and body are required.' });
+      return;
+    }
+    try {
+      const r = await msGraphFetch('/me/sendMail', token, {
+        method: 'POST',
+        body: JSON.stringify({
+          message: {
+            subject: typeof subject === 'string' && subject.trim() ? subject.trim() : '(No Subject)',
+            body: { contentType: 'Text', content: body.slice(0, 8000) },
+            toRecipients: [{ emailAddress: { address: to.trim() } }],
+          },
+        }),
+      });
+      res.status(r.ok ? 200 : r.status).json(r.ok ? { ok: true } : r.data);
+    } catch {
+      res.status(500).json({ error: 'Failed to send Outlook email.' });
+    }
+  });
+
+  app.get('/api/ms/calendar', async (req, res) => {
+    const token = requireMsToken(req, res);
+    if (!token) return;
+    try {
+      const r = await msGraphFetch(
+        '/me/events?$top=10&$select=id,subject,start,end,webLink&$orderby=start/dateTime asc',
+        token
+      );
+      res.status(r.status).json(r.data);
+    } catch {
+      res.status(500).json({ error: 'Failed to load Outlook calendar events.' });
+    }
+  });
+
+  app.get('/api/ms/todo', async (req, res) => {
+    const token = requireMsToken(req, res);
+    if (!token) return;
+    try {
+      const lists = await msGraphFetch<{ value?: Array<{ id: string; displayName: string }> }>(
+        '/me/todo/lists?$top=5',
+        token
+      );
+      const firstId = lists.data?.value?.[0]?.id;
+      if (!firstId) {
+        res.json({ listName: 'Tasks', value: [] });
+        return;
+      }
+      const tasks = await msGraphFetch<{ value?: unknown[] }>(
+        `/me/todo/lists/${encodeURIComponent(firstId)}/tasks?$top=20&$select=id,title,status,importance`,
+        token
+      );
+      res.status(tasks.status).json({
+        listId: firstId,
+        listName: lists.data?.value?.[0]?.displayName || 'Tasks',
+        value: tasks.data?.value || [],
+      });
+    } catch {
+      res.status(500).json({ error: 'Failed to load Microsoft To Do tasks.' });
+    }
+  });
+
+  app.post('/api/ms/todo', async (req, res) => {
+    if (!isAllowedRequestOrigin(req.headers.origin)) {
+      res.status(403).json({ error: 'Forbidden origin' });
+      return;
+    }
+    const token = requireMsToken(req, res);
+    if (!token) return;
+    const { listId, title } = req.body ?? {};
+    if (typeof title !== 'string' || !title.trim()) {
+      res.status(400).json({ error: 'Task title is required.' });
+      return;
+    }
+    try {
+      let targetListId = typeof listId === 'string' && listId.trim() ? listId.trim() : '';
+      if (!targetListId) {
+        const lists = await msGraphFetch<{ value?: Array<{ id: string }> }>('/me/todo/lists?$top=1', token);
+        targetListId = lists.data?.value?.[0]?.id || '';
+      }
+      if (!targetListId) {
+        res.status(404).json({ error: 'No Microsoft To Do list found.' });
+        return;
+      }
+      const r = await msGraphFetch(
+        `/me/todo/lists/${encodeURIComponent(targetListId)}/tasks`,
+        token,
+        { method: 'POST', body: JSON.stringify({ title: title.trim().slice(0, 200) }) }
+      );
+      res.status(r.status).json(r.data);
+    } catch {
+      res.status(500).json({ error: 'Failed to add Microsoft To Do task.' });
+    }
+  });
+
+  // ============================================================================
+  // Autonomous Web Browser / Internet Explorer (Grounded Surf + Safe URL Reader)
+  // ============================================================================
+  async function assertPublicDnsResolution(hostname: string): Promise<boolean> {
+    const clean = hostname.replace(/^\[|\]$/g, '');
+    if (isPrivateOrBlockedIp(clean)) return false;
+    try {
+      const records = await dns.lookup(clean, { all: true });
+      if (records.length === 0) return false;
+      return records.every((rec) => !isPrivateOrBlockedIp(rec.address));
+    } catch {
+      return false;
+    }
+  }
+
+  app.post('/api/browse', async (req, res) => {
+    const { mode, query, url } = req.body ?? {};
+
+    // Mode 1: Safe URL Reader (SSRF-guarded public page fetcher + readable extractor + optional AI summary)
+    if (mode === 'url' || (typeof url === 'string' && url.trim())) {
+      const targetRaw = typeof url === 'string' && url.trim() ? url.trim() : '';
+      const check = validateSafePublicUrl(targetRaw);
+      if (!check.ok) {
+        res.status(400).json({ error: check.error });
+        return;
+      }
+
+      try {
+        let currentUrl = check.url;
+        let finalResp: Response | null = null;
+        for (let hops = 0; hops < 4; hops++) {
+          const safeHost = await assertPublicDnsResolution(currentUrl.hostname);
+          if (!safeHost) {
+            res.status(400).json({ error: 'Blocked private or unresolvable host.' });
+            return;
+          }
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), 12000);
+          try {
+            const resp = await fetch(currentUrl.toString(), {
+              redirect: 'manual',
+              headers: {
+                'User-Agent': 'UmaWebExplorer/1.0 (+https://uma-assistant.local)',
+                Accept: 'text/html,application/xhtml+xml,text/plain;q=0.9',
+              },
+              signal: controller.signal,
+            });
+            if ([301, 302, 303, 307, 308].includes(resp.status)) {
+              const loc = resp.headers.get('location');
+              if (!loc) break;
+              const nextCheck = validateSafePublicUrl(new URL(loc, currentUrl).toString());
+              if (!nextCheck.ok) {
+                res.status(400).json({ error: 'Redirect to a disallowed address was blocked.' });
+                return;
+              }
+              currentUrl = nextCheck.url;
+              continue;
+            }
+            finalResp = resp;
+            break;
+          } finally {
+            clearTimeout(timer);
+          }
+        }
+
+        if (!finalResp || !finalResp.ok) {
+          res.status(finalResp?.status === 404 ? 404 : 502).json({
+            error: `Could not read page (HTTP ${finalResp?.status || 'error'}).`,
+          });
+          return;
+        }
+
+        const ctype = finalResp.headers.get('content-type') || '';
+        if (!/text\/html|text\/plain|application\/xhtml/i.test(ctype)) {
+          res.status(415).json({ error: 'Only public HTML or plain-text web pages are supported.' });
+          return;
+        }
+
+        const rawText = (await finalResp.text()).slice(0, 1_200_000);
+        const extracted = /html/i.test(ctype)
+          ? extractReadablePage(rawText, currentUrl.toString())
+          : {
+              title: currentUrl.hostname,
+              excerpt: rawText.slice(0, 4500),
+              headings: [],
+              links: [],
+            };
+
+        let summary = '';
+        const gKeys = getProviderKeys('gemini');
+        if (gKeys.length > 0 && extracted.excerpt.length > 40) {
+          try {
+            const ai = getGeminiClient(gKeys[0], false);
+            const inter = await ai.interactions.create(
+              {
+                model: 'gemini-helium',
+                input: `Summarize this web page clearly for Boss Ujwal in concise Hinglish/English bullet points (no fabrication):\nURL: ${currentUrl.toString()}\nTitle: ${extracted.title}\nContent:\n${extracted.excerpt.slice(0, 3500)}`,
+                store: false,
+              },
+              { timeout: 6000, maxRetries: 0 } as never
+            );
+            summary = extractFullOutputText(inter as unknown as { output_text?: string; steps?: unknown[] });
+          } catch {
+            // Leave summary blank if AI quota is hit — still return extracted page!
+          }
+        }
+
+        res.json({
+          mode: 'url',
+          url: currentUrl.toString(),
+          title: extracted.title,
+          summary,
+          excerpt: extracted.excerpt,
+          headings: extracted.headings,
+          links: extracted.links,
+          citations: [{ title: extracted.title, url: currentUrl.toString() }],
+        });
+        return;
+      } catch {
+        res.status(500).json({ error: 'Failed to open that web page. Check the URL and try again.' });
+        return;
+      }
+    }
+
+    // Mode 2: Autonomous Web Surf / Search (grounded live search with real citations)
+    const cleanQuery = typeof query === 'string' ? query.trim() : '';
+    if (cleanQuery.length < 2) {
+      res.status(400).json({ error: 'Enter a search topic or a public URL to browse.' });
+      return;
+    }
+    if (!ensureApiKey(res)) return;
+    try {
+      const gKeys = getProviderKeys('gemini');
+      const ai = getGeminiClient(gKeys[0] || process.env.GEMINI_API_KEY || '', false);
+      const interaction = await ai.interactions.create({
+        model: 'gemini-helium',
+        input: `Explore the live web for: "${cleanQuery}". Give a crisp, practical summary with key facts, steps, or links in Hinglish/English matching the user's style.`,
+        system_instruction: `${UMA_SYSTEM_INSTRUCTION}\nCite real facts accurately from search results. Never fabricate URLs.`,
+        tools: [{ type: 'google_search' }],
+        store: false,
+      });
+      const rawInter = interaction as unknown as { output_text?: string; steps?: unknown[] };
+      const summary = extractFullOutputText(rawInter);
+      const { citations, trace } = extractCitationsAndTrace(rawInter);
+      res.json({
+        mode: 'surf',
+        query: cleanQuery,
+        title: cleanQuery,
+        summary,
+        excerpt: '',
+        headings: [],
+        links: citations.map((c) => ({ title: c.title, url: c.url })),
+        citations,
+        trace,
+      });
+    } catch (err) {
+      const { status, message: msg } = formatApiError(err);
+      res.status(status).json({ error: msg });
+    }
   });
 
   if (!isProd) {

@@ -1,3 +1,18 @@
+import type { AiProviderId, ConcreteProviderId } from './utils/providerRouter';
+
+export type { AiProviderId, ConcreteProviderId };
+
+export interface ProviderStatusItem {
+  id: ConcreteProviderId;
+  label: string;
+  kind: 'cloud' | 'open-source';
+  envVarHint: string;
+  defaultModel: string;
+  configured: boolean;
+  keyCount: number;
+  supportsVision: boolean;
+}
+
 export type AvatarMode = 'idle' | 'listening' | 'thinking' | 'speaking' | 'dancing' | 'wave';
 export type VoiceLanguage = 'hi-IN' | 'en-IN' | 'hinglish';
 export type VoicePreset = 'Zephyr' | 'Kore';
@@ -45,6 +60,8 @@ export interface ChatMessage {
   timestamp: string;
   imagePreview?: string;
   commandExecuted?: string;
+  providerUsed?: string;
+  modelUsed?: string;
   actions?: QuickActionLink[];
   error?: boolean;
 }

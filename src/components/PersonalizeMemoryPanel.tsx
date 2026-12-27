@@ -2,6 +2,8 @@ import React, { useState } from 'react';
 import {
   Brain,
   Check,
+  Copy,
+  Cpu,
   Palette,
   Phone,
   Plus,
@@ -10,8 +12,25 @@ import {
   UserCheck,
   X,
 } from 'lucide-react';
-import type { OutfitId, UmaContact, UmaProfile } from '../types';
+import type { AiProviderId, OutfitId, ProviderStatusItem, UmaContact, UmaProfile } from '../types';
 import { UMA_OUTFITS } from '../data/outfits';
+
+const ENV_MULTI_KEY_TEMPLATE = `# Add multiple comma-separated keys in Server Secrets / .env
+GEMINI_API_KEYS="key_1,key_2,key_3"
+ANTHROPIC_API_KEYS="sk-ant-key_1,sk-ant-key_2"
+ANTHROPIC_MODEL="claude-sonnet-5-6"
+GROQ_API_KEYS="gsk_key_1,gsk_key_2"
+GROQ_MODEL="llama-3.3-70b-versatile"
+META_API_KEYS="meta_key_1,meta_key_2"
+META_BASE_URL="https://api.meta.ai/v1"
+OPENROUTER_API_KEYS="sk-or-key_1"
+OPENROUTER_MODEL="meta-llama/llama-3.3-70b-instruct:free"
+OPENAI_API_KEYS=""
+OPENAI_BASE_URL="https://api.openai.com/v1"
+MANUS_API_KEYS="manus_key_1,manus_key_2"
+# Open-Source Local (No API key needed!)
+OLLAMA_BASE_URL="http://localhost:11434/v1"
+OLLAMA_MODEL="llama3.2"`;
 
 interface PersonalizeMemoryPanelProps {
   open: boolean;
@@ -26,6 +45,9 @@ interface PersonalizeMemoryPanelProps {
   contacts: UmaContact[];
   onAddContact: (contact: Omit<UmaContact, 'id'>) => void;
   onDeleteContact: (id: string) => void;
+  preferredProvider: AiProviderId;
+  onPreferredProviderChange: (id: AiProviderId) => void;
+  providerStatuses: ProviderStatusItem[];
 }
 
 export const PersonalizeMemoryPanel: React.FC<PersonalizeMemoryPanelProps> = ({
@@ -41,6 +63,9 @@ export const PersonalizeMemoryPanel: React.FC<PersonalizeMemoryPanelProps> = ({
   contacts,
   onAddContact,
   onDeleteContact,
+  preferredProvider,
+  onPreferredProviderChange,
+  providerStatuses,
 }) => {
   const [newFact, setNewFact] = useState('');
   const [bossNameDraft, setBossNameDraft] = useState(profile.bossName);
@@ -50,6 +75,7 @@ export const PersonalizeMemoryPanel: React.FC<PersonalizeMemoryPanelProps> = ({
   const [contactRelation, setContactRelation] = useState('Brother');
   const [contactPhone, setContactPhone] = useState('');
   const [contactError, setContactError] = useState('');
+  const [copiedEnv, setCopiedEnv] = useState(false);
 
   React.useEffect(() => {
     setBossNameDraft(profile.bossName);
@@ -366,6 +392,89 @@ export const PersonalizeMemoryPanel: React.FC<PersonalizeMemoryPanelProps> = ({
               No saved contacts yet — add Brother, Mom, Dad, etc. above.
             </p>
           )}
+        </section>
+
+        {/* Multi-Provider Failover & Open-Source Engine Selector (Server-Side Keys Only) */}
+        <section className="pt-5 border-t border-white/10 space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <h3 className="text-sm font-semibold text-white font-display inline-flex items-center gap-2">
+              <Cpu className="w-4 h-4" style={{ color: 'var(--uma-accent)' }} />
+              AI Engine &amp; Multi-Key Failover
+            </h3>
+            <select
+              aria-label="Preferred AI Engine"
+              value={preferredProvider}
+              onChange={(e) => onPreferredProviderChange(e.target.value as AiProviderId)}
+              className="rounded-lg uma-input px-3 py-1.5 text-xs text-white focus:outline-none focus:ring-2 focus:ring-purple-400"
+            >
+              <option value="auto">Auto Failover (Recommended)</option>
+              <option value="gemini">Google Gemini</option>
+              <option value="claude">Anthropic Claude</option>
+              <option value="groq">Groq (Open-Source Llama)</option>
+              <option value="meta">Meta Model / Llama API</option>
+              <option value="openrouter">OpenRouter (Free / Multi-Model)</option>
+              <option value="openai">OpenAI / Compatible API</option>
+              <option value="manus">Manus AI Agent</option>
+              <option value="ollama">Ollama (Local Open-Source)</option>
+            </select>
+          </div>
+          <p className="text-xs text-purple-100/65">
+            Limit reached errors avoid karne ke liye server Secrets / <span className="font-mono text-white">.env</span> me multiple comma-separated keys ya keyless open-source <strong>Ollama</strong> add karo. Security ke liye keys browser UI me nahi, sirf server side par rakhi jaati hain.
+          </p>
+
+          {providerStatuses.length > 0 && (
+            <div className="divide-y divide-white/8 rounded-xl bg-black/25 border border-white/10 px-3">
+              {providerStatuses.map((p) => (
+                <div key={p.id} className="py-2 flex items-center justify-between gap-3 text-xs">
+                  <div className="min-w-0">
+                    <p className="text-slate-100 font-medium truncate">
+                      {p.label}{' '}
+                      <span className="text-purple-200/55 font-normal">
+                        · {p.kind === 'open-source' ? 'Open-Source' : 'Cloud'}
+                      </span>
+                    </p>
+                    <p className="text-[11px] font-mono text-purple-100/55 truncate">{p.envVarHint}</p>
+                  </div>
+                  <span
+                    className={`whitespace-nowrap shrink-0 font-medium ${
+                      p.configured ? 'text-emerald-300' : 'text-purple-200/45'
+                    }`}
+                  >
+                    {p.configured
+                      ? p.id === 'ollama'
+                        ? 'Ready (Local)'
+                        : `Ready (${p.keyCount} key${p.keyCount > 1 ? 's' : ''})`
+                      : 'Not set'}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+
+          <div className="rounded-xl bg-[#090D14] border border-white/10 overflow-hidden">
+            <div className="flex items-center justify-between px-3 py-2 border-b border-white/8">
+              <span className="text-[11px] font-mono text-purple-100/75">.env.example (multi-key template)</span>
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(ENV_MULTI_KEY_TEMPLATE);
+                    setCopiedEnv(true);
+                    window.setTimeout(() => setCopiedEnv(false), 1800);
+                  } catch {
+                    // ignore
+                  }
+                }}
+                className="inline-flex items-center gap-1 text-xs text-slate-200 hover:text-white cursor-pointer"
+              >
+                {copiedEnv ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                {copiedEnv ? 'Copied' : 'Copy'}
+              </button>
+            </div>
+            <pre className="p-3 overflow-x-auto text-[11px] font-mono text-slate-300 leading-relaxed">
+              <code>{ENV_MULTI_KEY_TEMPLATE}</code>
+            </pre>
+          </div>
         </section>
 
         <div className="flex justify-end pt-2">
