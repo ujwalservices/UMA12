@@ -336,7 +336,10 @@ function ensureKotlinGradleSupport() {
         ? fs.readFileSync(capGradlePath, 'utf8')
         : '';
       const combined = `${appGradle}\n${capGradle}`;
-      const jvmTarget = combined.includes('VERSION_21') ? '21' : '17';
+      const jvmTarget =
+        combined.includes('VERSION_17') && !combined.includes('VERSION_21')
+          ? '17'
+          : '21';
       appGradle = appGradle.replace(
         /(android\s*\{)/,
         `$1\n    kotlinOptions {\n        jvmTarget = '${jvmTarget}'\n    }`

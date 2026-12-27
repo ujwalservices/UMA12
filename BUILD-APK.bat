@@ -31,7 +31,7 @@ if errorlevel 1 (
 if not exist "node_modules\@capacitor\android" (
     echo.
     echo [2/4] Installing Capacitor Android packages...
-    call npm install --no-audit --no-fund @capacitor/core @capacitor/cli @capacitor/android
+    call npm install --no-audit --no-fund @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7
     if errorlevel 1 (
         echo.
         echo [ERROR] Capacitor install fail ho gaya. Internet connection check karke retry karo.

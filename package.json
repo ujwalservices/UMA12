@@ -10,8 +10,8 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "android:init": "npm run build && npx cap add android && node android-native/setup-android.mjs && npx cap sync android",
-    "android:sync": "npm run build && node android-native/setup-android.mjs && npx cap sync android",
+    "android:init": "npm run build && npx cap add android && npx cap sync android && node android-native/setup-android.mjs",
+    "android:sync": "npm run build && npx cap sync android && node android-native/setup-android.mjs",
     "android:open": "npx cap open android"
   },
   "dependencies": {
@@ -34,7 +34,7 @@
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "autoprefixer": "^10.4.21",
-    "esbuild": "^0.25.0",
+    "esbuild": "^0.28.0",
     "tailwindcss": "^4.3.3",
     "tsx": "^4.21.0",
     "typescript": "^7.0.2",

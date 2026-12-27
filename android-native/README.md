@@ -40,7 +40,7 @@ No typing required on your PC!
 git clone <your-github-repo-url>
 cd <your-repo-folder>
 npm install
-npm install @capacitor/core @capacitor/cli @capacitor/android
+npm install @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7
 npm run android:init
 npm run android:open
 ```

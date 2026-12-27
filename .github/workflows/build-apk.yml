@@ -42,7 +42,7 @@ jobs:
         run: npm install --no-audit --no-fund
 
       - name: Install Capacitor Android packages
-        run: npm install --no-audit --no-fund @capacitor/core @capacitor/cli @capacitor/android
+        run: npm install --no-audit --no-fund @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7
 
       - name: Build Uma web bundle
         run: npm run build
@@ -52,8 +52,8 @@ jobs:
           if [ ! -d "android" ]; then
             npx cap add android
           fi
-          node android-native/setup-android.mjs
           npx cap sync android
+          node android-native/setup-android.mjs
 
       - name: Build Debug APK with Gradle
         run: |
