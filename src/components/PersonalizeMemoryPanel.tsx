@@ -87,14 +87,19 @@ export const PersonalizeMemoryPanel: React.FC<PersonalizeMemoryPanelProps> = ({
   const [contactError, setContactError] = useState('');
   const [copiedEnv, setCopiedEnv] = useState(false);
   const [backendUrlDraft, setBackendUrlDraft] = useState(() => getBackendBaseUrl());
+  const [savedBackendUrl, setSavedBackendUrl] = useState(() => getBackendBaseUrl());
   const [backendMsg, setBackendMsg] = useState('');
+  const [backendStatus, setBackendStatus] = useState<'idle' | 'ok' | 'warn' | 'err'>('idle');
   const [backendTesting, setBackendTesting] = useState(false);
 
   React.useEffect(() => {
+    const current = getBackendBaseUrl();
     setBossNameDraft(profile.bossName);
     setBossTitleDraft(profile.bossTitle);
-    setBackendUrlDraft(getBackendBaseUrl());
+    setBackendUrlDraft(current);
+    setSavedBackendUrl(current);
     setBackendMsg('');
+    setBackendStatus('idle');
   }, [profile.bossName, profile.bossTitle, open]);
 
   if (!open) return null;
@@ -435,70 +440,148 @@ export const PersonalizeMemoryPanel: React.FC<PersonalizeMemoryPanelProps> = ({
           </div>
 
           {/* APK Backend Server URL (no API keys stored on phone) */}
-          <div className="rounded-xl bg-black/25 border border-white/10 p-3 space-y-2">
-            <label
-              htmlFor="uma-backend-url"
-              className="flex items-center gap-1.5 text-xs font-medium text-white"
-            >
-              <Globe className="w-3.5 h-3.5" style={{ color: 'var(--uma-accent)' }} />
-              Backend Server URL (for installed Android APK)
-            </label>
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              const trimmed = backendUrlDraft.trim();
+              if (!trimmed) {
+                setBackendBaseUrl('');
+                setSavedBackendUrl('');
+                onBackendUrlChange?.();
+                setBackendStatus('idle');
+                setBackendMsg('Cleared — using default same-origin server.');
+                return;
+              }
+              const normalized = normalizeBackendUrl(trimmed);
+              if (!normalized) {
+                setBackendStatus('err');
+                setBackendMsg('Valid HTTPS URL daalo, jaise: https://your-uma-server.run.app');
+                return;
+              }
+              const persisted = setBackendBaseUrl(normalized);
+              setBackendUrlDraft(persisted);
+              setSavedBackendUrl(persisted);
+              onBackendUrlChange?.();
+
+              if (/^https:\/\/ais-(dev|pre)-/i.test(persisted)) {
+                setBackendStatus('warn');
+                setBackendMsg(
+                  'Saved! Lekin ye AI Studio ka private preview URL hai (login cookie lagta hai), isliye APK se connect nahi hoga. App Publish karke apna public HTTPS URL (ya Render/Railway/Cloud Run URL) daalo.'
+                );
+                return;
+              }
+
+              setBackendTesting(true);
+              setBackendStatus('idle');
+              setBackendMsg('Saved! Testing /api/health...');
+              const controller = new AbortController();
+              const timer = window.setTimeout(() => controller.abort(), 7000);
+              try {
+                const r = await fetch(apiUrl('/api/health'), { signal: controller.signal });
+                const data = await readJsonResponse<{ ok?: boolean; providersConfigured?: number }>(r);
+                if (r.ok && data?.ok) {
+                  setBackendStatus('ok');
+                  setBackendMsg(
+                    `Connected! ${data.providersConfigured ?? 0} AI provider(s) ready on server.`
+                  );
+                } else {
+                  setBackendStatus('warn');
+                  setBackendMsg(`Saved, lekin server ne status ${r.status} diya.`);
+                }
+              } catch (err) {
+                setBackendStatus('warn');
+                const msg = err instanceof Error ? err.message : '';
+                if (normalized.startsWith('http://')) {
+                  setBackendMsg(
+                    'Saved, lekin Android APK me remote http:// block hota hai — https:// server URL use karein.'
+                  );
+                } else if (/connected nahi hai|valid response/i.test(msg)) {
+                  setBackendMsg(
+                    'Saved, lekin is URL ne JSON backend ki jagah HTML page bheja. Public Uma backend server URL check karein.'
+                  );
+                } else {
+                  setBackendMsg(
+                    'Saved, lekin is phone se /api/health reach nahi hua (URL, internet ya CORS check karein).'
+                  );
+                }
+              } finally {
+                window.clearTimeout(timer);
+                setBackendTesting(false);
+                onBackendUrlChange?.();
+              }
+            }}
+            className="rounded-xl bg-black/25 border border-white/10 p-3 space-y-2"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <label
+                htmlFor="uma-backend-url"
+                className="flex items-center gap-1.5 text-xs font-medium text-white"
+              >
+                <Globe className="w-3.5 h-3.5" style={{ color: 'var(--uma-accent)' }} />
+                Backend Server URL (for installed Android APK)
+              </label>
+              {savedBackendUrl && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBackendBaseUrl('');
+                    setBackendUrlDraft('');
+                    setSavedBackendUrl('');
+                    setBackendStatus('idle');
+                    setBackendMsg('Saved URL cleared.');
+                    onBackendUrlChange?.();
+                  }}
+                  className="text-[11px] text-rose-300 hover:text-rose-200 cursor-pointer"
+                >
+                  Clear
+                </button>
+              )}
+            </div>
             <div className="flex flex-col sm:flex-row gap-2">
               <input
                 id="uma-backend-url"
-                type="url"
+                type="text"
+                inputMode="url"
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
                 value={backendUrlDraft}
                 onChange={(e) => setBackendUrlDraft(e.target.value)}
                 placeholder="https://your-uma-server.run.app"
                 className="flex-1 rounded-lg uma-input px-3 py-2 text-xs text-white placeholder:text-purple-200/40 focus:outline-none focus:ring-2 focus:ring-purple-400"
               />
               <button
-                type="button"
+                type="submit"
                 disabled={backendTesting}
-                onClick={async () => {
-                  const trimmed = backendUrlDraft.trim();
-                  if (!trimmed) {
-                    setBackendBaseUrl('');
-                    onBackendUrlChange?.();
-                    setBackendMsg('Cleared — using same-origin server.');
-                    return;
-                  }
-                  const normalized = normalizeBackendUrl(trimmed);
-                  if (!normalized) {
-                    setBackendMsg('Enter a valid http:// or https:// server URL.');
-                    return;
-                  }
-                  setBackendBaseUrl(normalized);
-                  setBackendUrlDraft(normalized);
-                  setBackendTesting(true);
-                  setBackendMsg('Testing connection...');
-                  try {
-                    const r = await fetch(apiUrl('/api/health'));
-                    const data = await readJsonResponse<{ ok?: boolean; providersConfigured?: number }>(r);
-                    if (r.ok && data?.ok) {
-                      setBackendMsg(
-                        `Connected! ${data.providersConfigured ?? 0} AI provider(s) ready on server.`
-                      );
-                    } else {
-                      setBackendMsg('Saved, but server health check did not return ok.');
-                    }
-                  } catch {
-                    setBackendMsg('Saved, but could not reach /api/health from this device.');
-                  } finally {
-                    setBackendTesting(false);
-                    onBackendUrlChange?.();
-                  }
-                }}
                 className="px-3.5 py-2 rounded-lg uma-accent-btn text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
               >
                 {backendTesting ? 'Testing...' : 'Save & Test'}
               </button>
             </div>
-            {backendMsg && <p className="text-[11px] text-purple-100/80">{backendMsg}</p>}
+            {savedBackendUrl && (
+              <p className="text-[11px] font-mono text-emerald-300/90 break-all">
+                Saved: {savedBackendUrl}
+              </p>
+            )}
+            {backendMsg && (
+              <p
+                className={`text-[11px] ${
+                  backendStatus === 'ok'
+                    ? 'text-emerald-300'
+                    : backendStatus === 'err'
+                      ? 'text-rose-300'
+                      : backendStatus === 'warn'
+                        ? 'text-amber-300'
+                        : 'text-purple-100/80'
+                }`}
+              >
+                {backendMsg}
+              </p>
+            )}
             <p className="text-[11px] text-purple-100/55">
-              Sirf apna deployed server URL daalo (API keys kabhi APK me mat daalna — wo server par hi safe rehti hain).
+              Sirf apna public HTTPS server URL daalo (AI Studio ka <span className="font-mono">ais-dev / ais-pre</span> preview URL login ke peeche hota hai). API keys kabhi APK me mat daalna.
             </p>
-          </div>
+          </form>
 
           <p className="text-xs text-purple-100/65">
             Limit reached errors avoid karne ke liye server Secrets / <span className="font-mono text-white">.env</span> me multiple comma-separated keys ya keyless open-source <strong>Ollama</strong> add karo. Security ke liye keys browser UI me nahi, sirf server side par rakhi jaati hain.
