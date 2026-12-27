@@ -331,13 +331,21 @@ function ensureKotlinGradleSupport() {
 
   if (appChanged) {
     if (!appGradle.includes('kotlinOptions')) {
+      const capGradlePath = path.join(APP_DIR, 'capacitor.build.gradle');
+      const capGradle = fs.existsSync(capGradlePath)
+        ? fs.readFileSync(capGradlePath, 'utf8')
+        : '';
+      const combined = `${appGradle}\n${capGradle}`;
+      const jvmTarget = combined.includes('VERSION_21') ? '21' : '17';
       appGradle = appGradle.replace(
         /(android\s*\{)/,
-        `$1\n    kotlinOptions {\n        jvmTarget = '17'\n    }`
+        `$1\n    kotlinOptions {\n        jvmTarget = '${jvmTarget}'\n    }`
       );
+      log(`Enabled Kotlin Android plugin (jvmTarget ${jvmTarget}) in android/app/build.gradle.`);
+    } else {
+      log('Enabled Kotlin Android plugin in android/app/build.gradle.');
     }
     fs.writeFileSync(appGradlePath, appGradle, 'utf8');
-    log('Enabled Kotlin Android plugin (jvmTarget 17) in android/app/build.gradle.');
   } else {
     log('android/app/build.gradle already has Kotlin configured.');
   }
