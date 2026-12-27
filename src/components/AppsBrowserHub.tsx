@@ -43,6 +43,7 @@ import {
   type GoogleTaskItem,
 } from '../lib/googleWorkspace';
 import { sanitizeExternalHref } from '../utils/webSafety';
+import { apiUrl, readJsonResponse } from '../lib/apiBase';
 import { ConfirmActionModal } from './ConfirmActionModal';
 import { MarkdownBlock } from './MarkdownBlock';
 
@@ -204,15 +205,15 @@ export const AppsBrowserHub: React.FC<AppsBrowserHubProps> = ({
 
   const refreshMsStatus = useCallback(async () => {
     try {
-      const r = await fetch('/api/ms/auth/status', { credentials: 'include' });
+      const r = await fetch(apiUrl('/api/ms/auth/status'), { credentials: 'include' });
       if (!r.ok) return;
-      const data = (await r.json()) as { configured?: boolean; connected?: boolean };
+      const data = await readJsonResponse<{ configured?: boolean; connected?: boolean }>(r);
       setMsConfigured(Boolean(data.configured));
       setMsConnected(Boolean(data.connected));
       if (data.connected) {
-        const pr = await fetch('/api/ms/profile', { credentials: 'include' });
+        const pr = await fetch(apiUrl('/api/ms/profile'), { credentials: 'include' });
         if (pr.ok) {
-          const p = (await pr.json()) as { displayName?: string; mail?: string; userPrincipalName?: string };
+          const p = await readJsonResponse<{ displayName?: string; mail?: string; userPrincipalName?: string }>(pr);
           setMsProfileName(p.displayName || p.mail || p.userPrincipalName || 'Microsoft Account');
         }
       } else {
@@ -303,8 +304,8 @@ export const AppsBrowserHub: React.FC<AppsBrowserHubProps> = ({
         if (sec === 'onedrive' || sec === 'excel') {
           const q = sec === 'excel' ? (msSearch.trim() || '.xlsx') : msSearch.trim();
           const url = q ? `/api/ms/drive?q=${encodeURIComponent(q)}` : '/api/ms/drive';
-          const r = await fetch(url, { credentials: 'include' });
-          const d = (await r.json()) as { value?: MsDriveItem[]; error?: { message?: string } | string };
+          const r = await fetch(apiUrl(url), { credentials: 'include' });
+          const d = await readJsonResponse<{ value?: MsDriveItem[]; error?: { message?: string } | string }>(r);
           if (!r.ok) {
             if (r.status === 401) setMsConnected(false);
             throw new Error(typeof d.error === 'string' ? d.error : d.error?.message || 'OneDrive error');
@@ -312,18 +313,18 @@ export const AppsBrowserHub: React.FC<AppsBrowserHubProps> = ({
           const items = d.value || [];
           setMsFiles(sec === 'excel' ? items.filter((f) => /\.xlsx?$/i.test(f.name)) : items);
         } else if (sec === 'mail') {
-          const r = await fetch('/api/ms/mail', { credentials: 'include' });
-          const d = (await r.json()) as { value?: MsMailItem[]; error?: { message?: string } | string };
+          const r = await fetch(apiUrl('/api/ms/mail'), { credentials: 'include' });
+          const d = await readJsonResponse<{ value?: MsMailItem[]; error?: { message?: string } | string }>(r);
           if (!r.ok) throw new Error(typeof d.error === 'string' ? d.error : d.error?.message || 'Outlook error');
           setMsMail(d.value || []);
         } else if (sec === 'calendar') {
-          const r = await fetch('/api/ms/calendar', { credentials: 'include' });
-          const d = (await r.json()) as { value?: MsEventItem[]; error?: { message?: string } | string };
+          const r = await fetch(apiUrl('/api/ms/calendar'), { credentials: 'include' });
+          const d = await readJsonResponse<{ value?: MsEventItem[]; error?: { message?: string } | string }>(r);
           if (!r.ok) throw new Error(typeof d.error === 'string' ? d.error : d.error?.message || 'Calendar error');
           setMsEvents(d.value || []);
         } else if (sec === 'todo') {
-          const r = await fetch('/api/ms/todo', { credentials: 'include' });
-          const d = (await r.json()) as { listId?: string; value?: MsTodoItem[]; error?: { message?: string } | string };
+          const r = await fetch(apiUrl('/api/ms/todo'), { credentials: 'include' });
+          const d = await readJsonResponse<{ listId?: string; value?: MsTodoItem[]; error?: { message?: string } | string }>(r);
           if (!r.ok) throw new Error(typeof d.error === 'string' ? d.error : d.error?.message || 'To Do error');
           setMsTodoListId(d.listId || '');
           setMsTodos(d.value || []);
@@ -371,8 +372,8 @@ export const AppsBrowserHub: React.FC<AppsBrowserHubProps> = ({
     setMsNotice('');
     setMsConnecting(true);
     try {
-      const r = await fetch('/api/ms/auth/url', { credentials: 'include' });
-      const data = (await r.json()) as { url?: string; error?: string };
+      const r = await fetch(apiUrl('/api/ms/auth/url'), { credentials: 'include' });
+      const data = await readJsonResponse<{ url?: string; error?: string }>(r);
       if (!r.ok || !data.url) throw new Error(data.error || 'Could not start Microsoft 365 sign-in.');
       const popup = window.open(data.url, 'ms_oauth_popup', 'width=600,height=700');
       if (!popup) {
@@ -399,7 +400,7 @@ export const AppsBrowserHub: React.FC<AppsBrowserHubProps> = ({
 
   const handleMsDisconnect = async () => {
     try {
-      await fetch('/api/ms/auth/logout', { method: 'POST', credentials: 'include' });
+      await fetch(apiUrl('/api/ms/auth/logout'), { method: 'POST', credentials: 'include' });
     } catch {
       // ignore
     }
@@ -446,8 +447,8 @@ export const AppsBrowserHub: React.FC<AppsBrowserHubProps> = ({
     setMsLoading(true);
     setMsError('');
     try {
-      const sr = await fetch(`/api/ms/excel/sheets?itemId=${encodeURIComponent(item.id)}`, { credentials: 'include' });
-      const sd = (await sr.json()) as { value?: Array<{ id: string; name: string }>; error?: { message?: string } | string };
+      const sr = await fetch(apiUrl(`/api/ms/excel/sheets?itemId=${encodeURIComponent(item.id)}`), { credentials: 'include' });
+      const sd = await readJsonResponse<{ value?: Array<{ id: string; name: string }>; error?: { message?: string } | string }>(sr);
       if (!sr.ok) throw new Error(typeof sd.error === 'string' ? sd.error : sd.error?.message || 'Excel sheets error');
       const sheets = sd.value || [];
       setMsExcelItemId(item.id);
@@ -456,10 +457,10 @@ export const AppsBrowserHub: React.FC<AppsBrowserHubProps> = ({
       const firstSheet = sheets[0]?.name || 'Sheet1';
       setMsExcelSheetName(firstSheet);
       const rr = await fetch(
-        `/api/ms/excel/range?itemId=${encodeURIComponent(item.id)}&sheet=${encodeURIComponent(firstSheet)}&address=${encodeURIComponent(msExcelRange)}`,
+        apiUrl(`/api/ms/excel/range?itemId=${encodeURIComponent(item.id)}&sheet=${encodeURIComponent(firstSheet)}&address=${encodeURIComponent(msExcelRange)}`),
         { credentials: 'include' }
       );
-      const rd = (await rr.json()) as { values?: unknown[][]; text?: unknown[][] };
+      const rd = await readJsonResponse<{ values?: unknown[][]; text?: unknown[][] }>(rr);
       setMsExcelRows(rd.text || rd.values || []);
     } catch (err) {
       setMsError(err instanceof Error ? err.message : 'Could not open Excel workbook.');
@@ -479,12 +480,12 @@ export const AppsBrowserHub: React.FC<AppsBrowserHubProps> = ({
     setBrowseLoading(true);
     setBrowseError('');
     try {
-      const res = await fetch('/api/browse', {
+      const res = await fetch(apiUrl('/api/browse'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(targetMode === 'url' ? { mode: 'url', url: raw } : { mode: 'surf', query: raw }),
       });
-      const data = (await res.json()) as BrowseResult & { error?: string };
+      const data = await readJsonResponse<BrowseResult & { error?: string }>(res);
       if (!res.ok) throw new Error(data.error || 'Could not browse that query/URL.');
       setBrowseResult(data);
       setBrowseHistory((prev) => [data, ...prev.filter((h) => h.title !== data.title)].slice(0, 6));
@@ -976,7 +977,7 @@ export const AppsBrowserHub: React.FC<AppsBrowserHubProps> = ({
                           description: `Set cell ${addr} in "${msExcelItemName}" (${msExcelSheetName}) to "${val}"?`,
                           confirmLabel: 'Update Cell',
                           action: async () => {
-                            const resp = await fetch('/api/ms/excel/range', { method: 'PATCH', credentials: 'include', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ itemId: msExcelItemId, sheet: msExcelSheetName, address: addr, values: [[val]] }) });
+                            const resp = await fetch(apiUrl('/api/ms/excel/range'), { method: 'PATCH', credentials: 'include', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ itemId: msExcelItemId, sheet: msExcelSheetName, address: addr, values: [[val]] }) });
                             if (!resp.ok) throw new Error('Failed to update cell');
                             setMsExcelEditVal('');
                             await handleOpenMsExcel({ id: msExcelItemId, name: msExcelItemName });
@@ -1004,7 +1005,7 @@ export const AppsBrowserHub: React.FC<AppsBrowserHubProps> = ({
                       description: `To: ${to}\nSubject: ${subject}\n\nSend from your Microsoft 365 Outlook mailbox?`,
                       confirmLabel: 'Send Email',
                       action: async () => {
-                        const r = await fetch('/api/ms/mail/send', { method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ to, subject, body }) });
+                        const r = await fetch(apiUrl('/api/ms/mail/send'), { method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ to, subject, body }) });
                         if (!r.ok) throw new Error('Failed to send Outlook mail');
                         setMsMailTo(''); setMsMailSubject(''); setMsMailBody('');
                         await loadMsSection('mail');
@@ -1051,7 +1052,7 @@ export const AppsBrowserHub: React.FC<AppsBrowserHubProps> = ({
                       description: `Create "${title}" in Microsoft To Do?`,
                       confirmLabel: 'Add Task',
                       action: async () => {
-                        await fetch('/api/ms/todo', { method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ listId: msTodoListId, title }) });
+                        await fetch(apiUrl('/api/ms/todo'), { method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ listId: msTodoListId, title }) });
                         setMsNewTodo('');
                         await loadMsSection('todo');
                       },

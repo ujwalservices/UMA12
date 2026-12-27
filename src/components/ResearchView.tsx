@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import type { SavedResearchReport } from '../types';
 import { MarkdownBlock } from './MarkdownBlock';
+import { apiUrl, readJsonResponse } from '../lib/apiBase';
 
 interface ResearchViewProps {
   reports: SavedResearchReport[];
@@ -59,7 +60,7 @@ export const ResearchView: React.FC<ResearchViewProps> = ({
     setError('');
     setLoading(true);
     try {
-      const res = await fetch('/api/research', {
+      const res = await fetch(apiUrl('/api/research'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -68,8 +69,14 @@ export const ResearchView: React.FC<ResearchViewProps> = ({
           followUp: isFollowUp ? followUp.trim() : undefined,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) {
+      const data = await readJsonResponse<{
+        report?: string;
+        citations?: SavedResearchReport['citations'];
+        trace?: SavedResearchReport['trace'];
+        modelUsed?: string;
+        error?: string;
+      }>(res);
+      if (!res.ok || !data?.report) {
         throw new Error(data?.error || 'Research request failed.');
       }
 

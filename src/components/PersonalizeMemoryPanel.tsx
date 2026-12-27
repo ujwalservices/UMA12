@@ -4,6 +4,7 @@ import {
   Check,
   Copy,
   Cpu,
+  Globe,
   Palette,
   Phone,
   Plus,
@@ -14,6 +15,13 @@ import {
 } from 'lucide-react';
 import type { AiProviderId, OutfitId, ProviderStatusItem, UmaContact, UmaProfile } from '../types';
 import { UMA_OUTFITS } from '../data/outfits';
+import {
+  apiUrl,
+  getBackendBaseUrl,
+  normalizeBackendUrl,
+  readJsonResponse,
+  setBackendBaseUrl,
+} from '../lib/apiBase';
 
 const ENV_MULTI_KEY_TEMPLATE = `# Add multiple comma-separated keys in Server Secrets / .env
 GEMINI_API_KEYS="key_1,key_2,key_3"
@@ -48,6 +56,7 @@ interface PersonalizeMemoryPanelProps {
   preferredProvider: AiProviderId;
   onPreferredProviderChange: (id: AiProviderId) => void;
   providerStatuses: ProviderStatusItem[];
+  onBackendUrlChange?: () => void;
 }
 
 export const PersonalizeMemoryPanel: React.FC<PersonalizeMemoryPanelProps> = ({
@@ -66,6 +75,7 @@ export const PersonalizeMemoryPanel: React.FC<PersonalizeMemoryPanelProps> = ({
   preferredProvider,
   onPreferredProviderChange,
   providerStatuses,
+  onBackendUrlChange,
 }) => {
   const [newFact, setNewFact] = useState('');
   const [bossNameDraft, setBossNameDraft] = useState(profile.bossName);
@@ -76,10 +86,15 @@ export const PersonalizeMemoryPanel: React.FC<PersonalizeMemoryPanelProps> = ({
   const [contactPhone, setContactPhone] = useState('');
   const [contactError, setContactError] = useState('');
   const [copiedEnv, setCopiedEnv] = useState(false);
+  const [backendUrlDraft, setBackendUrlDraft] = useState(() => getBackendBaseUrl());
+  const [backendMsg, setBackendMsg] = useState('');
+  const [backendTesting, setBackendTesting] = useState(false);
 
   React.useEffect(() => {
     setBossNameDraft(profile.bossName);
     setBossTitleDraft(profile.bossTitle);
+    setBackendUrlDraft(getBackendBaseUrl());
+    setBackendMsg('');
   }, [profile.bossName, profile.bossTitle, open]);
 
   if (!open) return null;
@@ -418,6 +433,73 @@ export const PersonalizeMemoryPanel: React.FC<PersonalizeMemoryPanelProps> = ({
               <option value="ollama">Ollama (Local Open-Source)</option>
             </select>
           </div>
+
+          {/* APK Backend Server URL (no API keys stored on phone) */}
+          <div className="rounded-xl bg-black/25 border border-white/10 p-3 space-y-2">
+            <label
+              htmlFor="uma-backend-url"
+              className="flex items-center gap-1.5 text-xs font-medium text-white"
+            >
+              <Globe className="w-3.5 h-3.5" style={{ color: 'var(--uma-accent)' }} />
+              Backend Server URL (for installed Android APK)
+            </label>
+            <div className="flex flex-col sm:flex-row gap-2">
+              <input
+                id="uma-backend-url"
+                type="url"
+                value={backendUrlDraft}
+                onChange={(e) => setBackendUrlDraft(e.target.value)}
+                placeholder="https://your-uma-server.run.app"
+                className="flex-1 rounded-lg uma-input px-3 py-2 text-xs text-white placeholder:text-purple-200/40 focus:outline-none focus:ring-2 focus:ring-purple-400"
+              />
+              <button
+                type="button"
+                disabled={backendTesting}
+                onClick={async () => {
+                  const trimmed = backendUrlDraft.trim();
+                  if (!trimmed) {
+                    setBackendBaseUrl('');
+                    onBackendUrlChange?.();
+                    setBackendMsg('Cleared — using same-origin server.');
+                    return;
+                  }
+                  const normalized = normalizeBackendUrl(trimmed);
+                  if (!normalized) {
+                    setBackendMsg('Enter a valid http:// or https:// server URL.');
+                    return;
+                  }
+                  setBackendBaseUrl(normalized);
+                  setBackendUrlDraft(normalized);
+                  setBackendTesting(true);
+                  setBackendMsg('Testing connection...');
+                  try {
+                    const r = await fetch(apiUrl('/api/health'));
+                    const data = await readJsonResponse<{ ok?: boolean; providersConfigured?: number }>(r);
+                    if (r.ok && data?.ok) {
+                      setBackendMsg(
+                        `Connected! ${data.providersConfigured ?? 0} AI provider(s) ready on server.`
+                      );
+                    } else {
+                      setBackendMsg('Saved, but server health check did not return ok.');
+                    }
+                  } catch {
+                    setBackendMsg('Saved, but could not reach /api/health from this device.');
+                  } finally {
+                    setBackendTesting(false);
+                    onBackendUrlChange?.();
+                  }
+                }}
+                className="px-3.5 py-2 rounded-lg uma-accent-btn text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
+              >
+                {backendTesting ? 'Testing...' : 'Save & Test'}
+              </button>
+            </div>
+            {backendMsg && <p className="text-[11px] text-purple-100/80">{backendMsg}</p>}
+            <p className="text-[11px] text-purple-100/55">
+              Sirf apna deployed server URL daalo (API keys kabhi APK me mat daalna — wo server par hi safe rehti hain).
+            </p>
+          </div>
+
           <p className="text-xs text-purple-100/65">
             Limit reached errors avoid karne ke liye server Secrets / <span className="font-mono text-white">.env</span> me multiple comma-separated keys ya keyless open-source <strong>Ollama</strong> add karo. Security ke liye keys browser UI me nahi, sirf server side par rakhi jaati hain.
           </p>

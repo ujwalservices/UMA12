@@ -31,17 +31,20 @@ jobs:
           distribution: temurin
           java-version: 21
 
-      - name: Accept Android SDK licenses
+      - name: Configure Android SDK and licenses
         run: |
-          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
-          if [ -n "$SDK_ROOT" ] && [ -x "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" ]; then
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          if [ -x "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" ]; then
             yes | "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+            "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0" > /dev/null 2>&1 || true
           fi
 
       - name: Install web dependencies
         run: npm install --no-audit --no-fund
 
-      - name: Install Capacitor Android packages
+      - name: Install Capacitor Android packages (v7)
         run: npm install --no-audit --no-fund @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7
 
       - name: Build Uma web bundle
@@ -54,14 +57,19 @@ jobs:
           fi
           npx cap sync android
           node android-native/setup-android.mjs
+          if [ -n "${ANDROID_HOME:-}" ]; then
+            printf "sdk.dir=%s\n" "$ANDROID_HOME" > android/local.properties
+          fi
 
       - name: Build Debug APK with Gradle
         run: |
+          set -o pipefail
           chmod +x android/gradlew
           cd android
-          ./gradlew assembleDebug --no-daemon --stacktrace
+          ./gradlew assembleDebug --no-daemon --stacktrace 2>&1 | tee ../gradle-build.log
 
       - name: Upload Uma Debug APK
+        if: success()
         uses: actions/upload-artifact@v4
         with:
           name: uma-debug-apk
@@ -70,6 +78,7 @@ jobs:
           retention-days: 30
 
       - name: Upload ready Android Studio project (optional)
+        if: success()
         uses: actions/upload-artifact@v4
         with:
           name: uma-android-studio-project
@@ -80,3 +89,33 @@ jobs:
             !android/.gradle/**
           if-no-files-found: warn
           retention-days: 14
+
+      - name: Upload Gradle failure log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gradle-build-log
+          path: gradle-build.log
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Write build summary
+        if: always()
+        run: |
+          if [ -f "android/app/build/outputs/apk/debug/app-debug.apk" ]; then
+            {
+              echo "### Uma Debug APK Ready!"
+              echo "Scroll down to **Artifacts** and click **uma-debug-apk** to download \`app-debug.apk\`."
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            {
+              echo "### APK Build Failed"
+              if [ -f "gradle-build.log" ]; then
+                echo "\`\`\`"
+                tail -n 60 gradle-build.log
+                echo "\`\`\`"
+              else
+                echo "Build stopped before Gradle ran. Check the failed red step above for details."
+              fi
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi

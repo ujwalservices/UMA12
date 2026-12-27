@@ -7,9 +7,17 @@ import {
   Layers,
   LayoutGrid,
   Mic,
+  Settings,
   Timer,
   WifiOff,
 } from 'lucide-react';
+import {
+  apiUrl,
+  getOfflineGreetingReply,
+  isBackendUnavailableError,
+  isNativeCapacitorApp,
+  readJsonResponse,
+} from './lib/apiBase';
 import type {
   ActiveTimer,
   AiProviderId,
@@ -361,22 +369,25 @@ export default function App() {
     }
   }, [preferredProvider]);
 
+  const [backendTick, setBackendTick] = useState(0);
+  const nativeApp = isNativeCapacitorApp();
+
   useEffect(() => {
     let active = true;
-    fetch('/api/providers')
-      .then((r) => (r.ok ? r.json() : null))
+    fetch(apiUrl('/api/providers'))
+      .then((r) => (r.ok ? readJsonResponse<{ providers?: ProviderStatusItem[] }>(r) : null))
       .then((data) => {
         if (active && Array.isArray(data?.providers)) {
           setProviderStatuses(data.providers as ProviderStatusItem[]);
         }
       })
       .catch(() => {
-        // Offline — keep existing state
+        // Offline or APK without backend URL — keep existing state
       });
     return () => {
       active = false;
     };
-  }, [personalizeOpen]);
+  }, [personalizeOpen, backendTick]);
 
   // Speech-reactive lip-sync pulse while Uma is speaking
   useEffect(() => {
@@ -538,7 +549,7 @@ export default function App() {
       const timeoutId = window.setTimeout(() => controller.abort(), 11000);
 
       try {
-        const res = await fetch('/api/tts', {
+        const res = await fetch(apiUrl('/api/tts'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ text: plain, language, voice: voicePreset }),
@@ -547,7 +558,12 @@ export default function App() {
         window.clearTimeout(timeoutId);
         if (ttsReqIdRef.current !== reqId) return;
 
-        const data = await res.json().catch(() => ({}));
+        const data = await readJsonResponse<{
+          fallback?: boolean;
+          audioBase64?: string;
+          mimeType?: string;
+          code?: string;
+        }>(res).catch(() => ({} as { fallback?: boolean; audioBase64?: string; mimeType?: string; code?: string }));
         if (!res.ok || data?.fallback || !data?.audioBase64) {
           if (res.status === 429 || data?.code === 'TTS_QUOTA_EXCEEDED') {
             ttsCooldownUntilRef.current = Date.now() + 3 * 60 * 1000;
@@ -1289,7 +1305,7 @@ export default function App() {
           text: m.text,
         }));
 
-        const res = await fetch('/api/chat', {
+        const res = await fetch(apiUrl('/api/chat'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -1307,8 +1323,13 @@ export default function App() {
             },
           }),
         });
-        const data = await res.json();
-        if (!res.ok) {
+        const data = await readJsonResponse<{
+          reply?: string;
+          error?: string;
+          providerUsed?: string;
+          modelUsed?: string;
+        }>(res);
+        if (!res.ok || !data?.reply) {
           throw new Error(data?.error || 'Could not reach Uma AI backend.');
         }
 
@@ -1324,6 +1345,35 @@ export default function App() {
         setAvatarMode('idle');
         if (speakReplies) speakText(data.reply);
       } catch (err) {
+        if (isBackendUnavailableError(err)) {
+          const greeting = getOfflineGreetingReply(clean, profile.bossName);
+          if (greeting) {
+            setMessages((prev) => [
+              ...prev,
+              {
+                id: `a_off_${Date.now()}`,
+                role: 'assistant',
+                text: greeting,
+                timestamp: nowLabel(),
+              },
+            ]);
+            setAvatarMode('idle');
+            if (speakReplies) speakText(greeting);
+            return;
+          }
+          setMessages((prev) => [
+            ...prev,
+            {
+              id: `err_${Date.now()}`,
+              role: 'assistant',
+              text: 'APK abhi kisi live AI backend server se connected nahi hai. Upar Settings icon → Backend Server URL me apna deployed HTTPS server URL save karein. Tab tak math, timers, tasks, saree looks, tax/GST, WhatsApp, call aur flashlight offline kaam karte rahenge.',
+              timestamp: nowLabel(),
+              error: true,
+            },
+          ]);
+          setAvatarMode('idle');
+          return;
+        }
         const msg = err instanceof Error ? err.message : 'Unable to send message.';
         setMessages((prev) => [
           ...prev,
@@ -1491,15 +1541,26 @@ export default function App() {
               })}
             </nav>
 
-            {/* Zone 3: 1 primary action */}
-            <button
-              type="button"
-              onClick={() => setInstallModalOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl uma-accent-btn text-xs sm:text-sm font-semibold transition-all whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <Download className="w-3.5 h-3.5" />
-              Install App
-            </button>
+            {/* Zone 3: 1 primary action (hide Install App inside installed native APK) */}
+            {nativeApp ? (
+              <button
+                type="button"
+                onClick={() => setPersonalizeOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-xs sm:text-sm font-semibold text-white transition-all whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Settings className="w-3.5 h-3.5" />
+                Settings
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setInstallModalOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl uma-accent-btn text-xs sm:text-sm font-semibold transition-all whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                Install App
+              </button>
+            )}
           </div>
         </header>
 
@@ -1675,6 +1736,7 @@ export default function App() {
         preferredProvider={preferredProvider}
         onPreferredProviderChange={setPreferredProvider}
         providerStatuses={providerStatuses}
+        onBackendUrlChange={() => setBackendTick((n) => n + 1)}
       />
 
       {/* Install / Direct APK Modal */}
