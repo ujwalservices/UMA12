@@ -1,0 +1,84 @@
+### Page
+- Page URL: http://localhost:3000/
+- Page Title: Uma — Voice AI Assistant & Architect
+### Snapshot
+```yaml
+- generic [ref=e4]:
+  - banner [ref=e5]:
+    - generic [ref=e6]:
+      - button "Uma Home" [ref=e7] [cursor=pointer]: Uma
+      - navigation "Primary navigation" [ref=e8]:
+        - button "Assistant" [ref=e9] [cursor=pointer]
+        - button "Research" [ref=e10] [cursor=pointer]
+        - button "Skills" [ref=e11] [cursor=pointer]
+        - button "Architecture" [ref=e12] [cursor=pointer]
+        - button "Tax & Reports" [ref=e13] [cursor=pointer]
+      - button "Install App" [ref=e14] [cursor=pointer]
+  - main [ref=e18]:
+    - generic [ref=e19]:
+      - region "Uma Live Avatar Controls" [ref=e21]:
+        - generic [ref=e22]:
+          - generic [ref=e23]:
+            - generic [ref=e24]:
+              - button "Open outfits and memory" [ref=e25] [cursor=pointer]: 1 saved
+              - button "Open full-screen live wallpaper mode" [ref=e34] [cursor=pointer]: Wallpaper
+            - img "Uma full-body Indian anime portrait in Royal Blue saree" [ref=e40]
+            - generic [ref=e41]:
+              - heading "Uma" [level=1] [ref=e42]
+              - paragraph [ref=e43]: Royal Blue·Here for you
+          - generic [ref=e44]:
+            - generic [ref=e45]: Saree Look
+            - generic [ref=e46]:
+              - button "Switch saree to Royal Blue" [ref=e47] [cursor=pointer]
+              - button "Switch saree to Crimson Gold" [ref=e48] [cursor=pointer]
+              - button "Switch saree to Blush Lavender" [ref=e49] [cursor=pointer]
+              - button "Switch saree to Emerald Cream" [ref=e50] [cursor=pointer]
+              - button "Customize looks and memories" [ref=e51] [cursor=pointer]
+          - paragraph [ref=e58]: "Boss: Ujwal · Kanjeevaram Silk · Gajra"
+          - generic [ref=e59]:
+            - button "Start voice command" [ref=e60] [cursor=pointer]: Voice Command
+            - button "Enable spoken replies" [ref=e64] [cursor=pointer]: Muted
+          - generic [ref=e69]:
+            - generic [ref=e70]:
+              - generic [ref=e71]: Voice & Reply Language
+              - combobox "Voice & Reply Language" [ref=e72]:
+                - option "Hinglish (Hindi + English)" [selected]
+                - option "Hindi (Devanagari / hi-IN)"
+                - option "English (India / en-IN)"
+            - generic [ref=e73]:
+              - generic [ref=e74]: Voice Style (Young Indian Female)
+              - generic [ref=e75]:
+                - combobox "Voice Style (Young Indian Female)" [ref=e76]:
+                  - option "Warm & Cheerful (Natural)" [selected]
+                  - option "Soft & Calm"
+                - button "Preview Uma voice" [ref=e77] [cursor=pointer]: Test
+        - generic [ref=e80]:
+          - generic [ref=e81]:
+            - heading "Quick Offline Actions" [level=2] [ref=e82]
+            - generic [ref=e83]: Instant
+          - generic [ref=e84]:
+            - button "Battery" [ref=e85] [cursor=pointer]
+            - button "Look" [ref=e91] [cursor=pointer]
+            - button "Share" [ref=e99] [cursor=pointer]
+            - button "Tax" [ref=e107] [cursor=pointer]
+      - region "Conversation with Uma" [ref=e112]:
+        - generic [ref=e114]:
+          - heading "Hey Ujwal — Uma Command Space" [level=2] [ref=e115]
+          - paragraph [ref=e116]: Offline math, timers, tasks, memories, saree looks, coding & research
+        - generic [ref=e118]:
+          - generic [ref=e119]:
+            - heading "Hey Ujwal! Main Uma hoon — batao aaj kya karna hai?" [level=3] [ref=e120]
+            - paragraph [ref=e121]: Apne boss ka har kaam ready rakhne ke liye main offline math, timers, tasks aur preferences yaad rakh sakti hoon — aur online coding, research ya image analysis bhi turant kar doongi.
+          - generic [ref=e122]:
+            - button "Crimson festive saree pehno" [ref=e123] [cursor=pointer]
+            - button "18% of 45000 calculate karo" [ref=e124] [cursor=pointer]
+            - button "Yaad rakhna mujhe concise answers pasand hai" [ref=e125] [cursor=pointer]
+            - button "GST return wala kaam ho gaya" [ref=e126] [cursor=pointer]
+        - generic [ref=e128]:
+          - button "Attach image for Computer Vision analysis" [ref=e129] [cursor=pointer]
+          - generic [ref=e134]: Message or command for Uma
+          - textbox "Message or command for Uma" [ref=e135]:
+            - /placeholder: Bolo Ujwal... (e.g. 'wallpaper mode', 'timer 5 min', 'red saree')
+          - button "Send message to Uma" [disabled] [ref=e136] [cursor=pointer]:
+            - generic [ref=e140]: Send
+```

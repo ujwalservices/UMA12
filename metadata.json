@@ -1,0 +1,6 @@
+{
+  "name": "Uma — Voice AI Assistant & Architect",
+  "description": "Voice-controlled AI assistant with live avatar, coding, reporting, tax & GST tools, grounded web research, AI skills library, and Android PWA architecture blueprint.",
+  "requestFramePermissions": ["microphone", "camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,64 @@
+<!--
+  Merge these permissions & services into:
+  android/app/src/main/AndroidManifest.xml
+-->
+
+<!-- Core Network & Voice -->
+<uses-permission android:name="android.permission.INTERNET" />
+<uses-permission android:name="android.permission.RECORD_AUDIO" />
+<uses-permission android:name="android.permission.WAKE_LOCK" />
+
+<!-- Floating Overlay Over Other Apps (user enables in Settings) -->
+<uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+<uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+<uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+<uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+<!-- Direct Calls, SMS & Contacts (optional runtime permissions) -->
+<uses-permission android:name="android.permission.CALL_PHONE" />
+<uses-permission android:name="android.permission.READ_CONTACTS" />
+<uses-permission android:name="android.permission.CAMERA" />
+<uses-feature android:name="android.hardware.camera.flash" android:required="false" />
+
+<!-- Android 11+ Package Visibility for App Launching & WhatsApp -->
+<queries>
+    <package android:name="com.whatsapp" />
+    <package android:name="com.whatsapp.w4b" />
+    <package android:name="com.google.android.youtube" />
+    <package android:name="com.instagram.android" />
+    <package android:name="com.google.android.apps.maps" />
+    <package android:name="com.google.android.gm" />
+    <package android:name="com.spotify.music" />
+</queries>
+
+<!-- Place these <service> blocks inside <application> -->
+<service
+    android:name="com.uma.assistant.UmaOverlayService"
+    android:enabled="true"
+    android:exported="false"
+    android:foregroundServiceType="specialUse">
+    <property
+        android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+        android:value="Floating voice assistant avatar overlay" />
+</service>
+
+<service
+    android:name="com.uma.assistant.UmaWallpaperService"
+    android:label="Uma Live Wallpaper"
+    android:exported="true"
+    android:permission="android.permission.BIND_WALLPAPER">
+    <intent-filter>
+        <action android:name="android.service.wallpaper.WallpaperService" />
+    </intent-filter>
+    <meta-data
+        android:name="android.service.wallpaper"
+        android:resource="@xml/uma_wallpaper" />
+</service>
+
+<!--
+  Also create android/app/src/main/res/xml/uma_wallpaper.xml:
+  <?xml version="1.0" encoding="utf-8"?>
+  <wallpaper xmlns:android="http://schemas.android.com/apk/res/android"
+      android:thumbnail="@mipmap/ic_launcher"
+      android:description="@string/app_name" />
+-->
